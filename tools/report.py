@@ -34,6 +34,7 @@ import pathlib
 import platform
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -79,8 +80,12 @@ class Step:
         return self.status == "ok"
 
 
-def run_step(steps, name, command, quiet=True):
-    """Runs command from the repository root and records it as a step."""
+def run_step(steps, name, command, quiet=True, env=None, stdout_path=None):
+    """Runs command from the repository root and records it as a step.
+
+    env adds variables to the environment. With stdout_path, the standard
+    output is written to that file instead of being kept as the reason.
+    """
     # Paths under the repository are passed relative to it, so the outputs
     # and the committed report do not hold this machine's absolute paths.
     prefix = str(ROOT) + os.sep
@@ -93,7 +98,8 @@ def run_step(steps, name, command, quiet=True):
     with UI.running(step):
         try:
             result = subprocess.run(step.command, cwd=ROOT, text=True,
-                                    capture_output=quiet)
+                                    capture_output=quiet or stdout_path is not None,
+                                    env={**os.environ, **env} if env else None)
         except OSError as error:
             result = None
             step.status = "failed"
@@ -102,8 +108,12 @@ def run_step(steps, name, command, quiet=True):
     if result is not None:
         step.exit_code = result.returncode
         step.status = "ok" if result.returncode == 0 else "failed"
+        stdout = result.stdout or ""
+        if stdout_path is not None:
+            pathlib.Path(stdout_path).write_text(stdout)
+            stdout = ""
         if quiet:
-            output = (result.stderr or "") + (result.stdout or "")
+            output = (result.stderr or "") + stdout
             step.reason = "\n".join(
                 output.strip().splitlines()[-STDERR_TAIL_LINES:])
     UI.finished(step)
@@ -222,6 +232,80 @@ def read_junit(path):
 
 
 # --------------------------------------------------------------------------
+# Coverage of the NMEA parser (criterion 6)
+
+NMEA_SOURCES = "include/sensor_fusion/io/nmea/"
+
+
+def llvm_tool(name):
+    """The command that runs an LLVM tool, or None when it is not found.
+
+    On macOS the tools come with Xcode and run through xcrun; elsewhere they
+    must be on PATH next to clang++.
+    """
+    if platform.system() == "Darwin" and command_output(["xcrun", "--find", name]):
+        return ["xcrun", name]
+    if shutil.which(name):
+        return [name]
+    return None
+
+
+def measure_coverage(steps, build_dir):
+    """Builds nmea_tests with source-based coverage in its own build directory,
+    runs it and returns the llvm-cov summary of NMEA_SOURCES, or None.
+
+    The returned reason says why nothing was measured.
+    """
+    names = ("coverage configure", "coverage build", "coverage run",
+             "coverage merge", "coverage export")
+    clang = shutil.which("clang++")
+    profdata = llvm_tool("llvm-profdata")
+    cov = llvm_tool("llvm-cov")
+    missing = [name for name, found in (("clang++", clang), ("llvm-profdata", profdata),
+                                        ("llvm-cov", cov)) if not found]
+    if missing:
+        reason = "not found: " + ", ".join(missing)
+        for name in names:
+            skip_step(steps, name, reason)
+        return None, reason
+
+    cov_dir = build_dir / "coverage"
+    raw = cov_dir / "nmea_tests.profraw"
+    merged = cov_dir / "nmea_tests.profdata"
+    summary = cov_dir / "nmea_coverage.json"
+    for path in (raw, merged, summary):
+        remove(path)
+    program = cov_dir / "nmea_tests"
+    commands = [
+        ("coverage configure", ["cmake", "-S", ROOT, "-B", cov_dir,
+                                "-DCMAKE_CXX_COMPILER=clang++",
+                                "-DCMAKE_BUILD_TYPE=Debug",
+                                "-DCMAKE_CXX_FLAGS=-fprofile-instr-generate -fcoverage-mapping"],
+         {}),
+        ("coverage build", ["cmake", "--build", cov_dir, "--target", "nmea_tests",
+                            "--parallel"], {}),
+        ("coverage run", [program], {"LLVM_PROFILE_FILE": str(raw)}),
+        ("coverage merge", profdata + ["merge", "-sparse", raw, "-o", merged], {}),
+    ]
+    for index, (name, command, env) in enumerate(commands):
+        if not run_step(steps, name, command, env=env).ok:
+            for later in names[index + 1:]:
+                skip_step(steps, later, f"{name} failed")
+            return None, f"{name} failed"
+    export = cov + ["export", "-summary-only", program,
+                    "-instr-profile", merged, NMEA_SOURCES]
+    if not run_step(steps, "coverage export", export, stdout_path=summary).ok:
+        return None, "coverage export failed"
+    try:
+        totals = read_json(summary)["data"][0]["totals"]
+        return {kind: {"covered": totals[kind]["covered"],
+                       "count": totals[kind]["count"]}
+                for kind in ("lines", "branches")}, ""
+    except (TypeError, KeyError, IndexError):
+        return None, "llvm-cov export has no totals"
+
+
+# --------------------------------------------------------------------------
 # Criteria
 
 @dataclasses.dataclass
@@ -299,8 +383,11 @@ def criterion_from_accuracy(identifier, accuracy, targets, constant, shown,
                      "synthetic drive, every seed must meet the target")
 
 
-def criterion_6(tests):
-    target = "NMEA rejects corrupt; tests pass; covered"
+def criterion_6(tests, coverage, coverage_reason, targets):
+    bound = targets.get("kCriterion6MinCoverage")
+    target = ("NMEA rejects corrupt; tests pass; >= "
+              + (f"{bound * 100:g}%" if bound is not None else "?")
+              + " lines and branches")
     if not tests:
         return Criterion("6", target, "n/a", NOT_RUN, "ctest.xml",
                          "ctest did not run")
@@ -311,8 +398,25 @@ def criterion_6(tests):
     if nmea != "passed" or failed:
         return Criterion("6", target, measured, NOT_MET, "ctest.xml",
                          "failed: " + ", ".join(failed) if failed else "")
-    return Criterion("6", target, measured, PARTIAL, "ctest.xml",
-                     "coverage not measured yet")
+    if bound is None:
+        return Criterion("6", target, measured, NOT_RUN, "targets.h",
+                         "kCriterion6MinCoverage is missing from targets.h")
+    if coverage is None:
+        return Criterion("6", target, measured, PARTIAL, "ctest.xml",
+                         "coverage not measured: " + coverage_reason)
+
+    shares = {}
+    for kind, counts in coverage.items():
+        shares[kind] = counts["covered"] / counts["count"] if counts["count"] else None
+        measured += (f"; {kind} {percent(shares[kind])} "
+                     f"({counts['covered']}/{counts['count']})")
+    below = [kind for kind, share in shares.items() if share is None or share < bound]
+    status = NOT_MET if below else MET
+    note = f"llvm-cov of {NMEA_SOURCES} under nmea_tests"
+    if below:
+        note += "; below target: " + ", ".join(below)
+    return Criterion("6", target, measured, status,
+                     "ctest.xml, nmea_coverage.json", note)
 
 
 def criterion_7(figure):
@@ -333,7 +437,7 @@ def criterion_7(figure):
     return Criterion("7", target, measured, status, "files", note)
 
 
-def evaluate(targets, accuracy, compare, tests, figure):
+def evaluate(targets, accuracy, compare, tests, coverage, coverage_reason, figure):
     return [
         criterion_1(compare, targets),
         criterion_from_accuracy(
@@ -346,7 +450,7 @@ def evaluate(targets, accuracy, compare, tests, figure):
                   "n/a", NOT_MEASURED, "-", "benchmarks are not implemented yet"),
         Criterion("5", ">= 70% scaling; vs Eigen",
                   "n/a", NOT_MEASURED, "-", "batched run is not implemented yet"),
-        criterion_6(tests),
+        criterion_6(tests, coverage, coverage_reason, targets),
         criterion_7(figure),
     ]
 
@@ -677,7 +781,7 @@ def parse_arguments():
                         help="Python with numpy, matplotlib and filterpy, "
                              "for ref_ekf.py (default: this one)")
     parser.add_argument("--skip-build", action="store_true",
-                        help="do not configure, build or run ctest")
+                        help="do not configure, build, run ctest or measure coverage")
     parser.add_argument("--strict", action="store_true",
                         help="exit 1 when any criterion is not met")
     parser.add_argument("--no-docs", action="store_true",
@@ -718,6 +822,17 @@ def main():
             tests = read_junit(junit)
         else:
             skip_step(steps, "ctest", "build failed")
+
+    # 1b. Coverage of the NMEA parser: criterion 6.
+    coverage = None
+    if args.skip_build:
+        coverage_reason = "--skip-build"
+        skip_step(steps, "coverage", coverage_reason)
+    elif tests.get("nmea_tests") != "passed":
+        coverage_reason = "nmea_tests did not pass"
+        skip_step(steps, "coverage", coverage_reason)
+    else:
+        coverage, coverage_reason = measure_coverage(steps, build_dir)
 
     # 2. Synthetic drive: criteria 2 and 3.
     accuracy = None
@@ -779,7 +894,8 @@ def main():
 
     # 4. Verdicts and output.
     targets = read_targets()
-    criteria = evaluate(targets, accuracy, compare, tests, figure)
+    criteria = evaluate(targets, accuracy, compare, tests, coverage,
+                        coverage_reason, figure)
     env = environment(build_dir, args.python)
     failed_steps = [s.name for s in steps if s.status == "failed"]
 
