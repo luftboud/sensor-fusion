@@ -4,9 +4,11 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <optional>
 #include <set>
 #include <string>
@@ -31,15 +33,25 @@ using sensor_fusion::internal::StripTrailingWhitespace;
 
 int failure_count = 0;
 
-void Check(bool ok, const char* text, int line) {
+bool Check(bool ok, const char* text, int line) {
   if (!ok) {
     std::cerr << "line " << line << ": " << text << '\n';
     ++failure_count;
   }
+  return ok;
 }
 
 #define CHECK(condition) \
   Check(static_cast<bool>(condition), #condition, __LINE__)
+
+// CHECK that also leaves the test when the condition fails, so the checks
+// after it never run on a broken fixture.
+#define REQUIRE(condition)                                         \
+  do {                                                             \
+    if (!Check(static_cast<bool>(condition), #condition, __LINE__)) { \
+      return;                                                      \
+    }                                                              \
+  } while (false)
 
 bool Near(double actual, double expected) {
   return std::abs(actual - expected) < 1e-9;
@@ -84,32 +96,53 @@ bool ParsesOxts(std::string_view line) {
   return ParseOxtsLine(line).has_value();
 }
 
-// A temporary oxts directory with timestamps.txt and data/. It is removed
-// when the object goes out of scope.
+std::string TempBase() {
+  const char* tmp = std::getenv("TMPDIR");
+  return (tmp != nullptr && *tmp != '\0') ? tmp : "/tmp";
+}
+
+// A temporary oxts directory with an empty data/ in it, created under `base`.
+// It is removed when the object goes out of scope.
+//
+// If either directory cannot be created, the object holds nothing: ok() is
+// false, path() is empty, writes do nothing and the destructor touches no
+// path. An empty path_ must never reach the file system, because
+// path_ + "/data" would then name /data at the root.
 class OxtsDir {
  public:
-  OxtsDir() {
-    const char* tmp = std::getenv("TMPDIR");
-    std::string pattern = (tmp != nullptr && *tmp != '\0') ? tmp : "/tmp";
-    pattern += "/imu_tests_XXXXXX";
+  OxtsDir() : OxtsDir(TempBase()) {}
+
+  explicit OxtsDir(const std::string& base) {
+    std::string pattern = base + "/imu_tests_XXXXXX";
     std::vector<char> buffer(pattern.begin(), pattern.end());
     buffer.push_back('\0');
-    if (mkdtemp(buffer.data()) != nullptr) {
-      path_ = buffer.data();
-      mkdir((path_ + "/data").c_str(), 0700);
+    if (mkdtemp(buffer.data()) == nullptr) {
+      return;
     }
+    const std::string created = buffer.data();
+    if (mkdir((created + "/data").c_str(), 0700) != 0) {
+      rmdir(created.c_str());
+      return;
+    }
+    path_ = created;
   }
 
   OxtsDir(const OxtsDir&) = delete;
   OxtsDir& operator=(const OxtsDir&) = delete;
 
   ~OxtsDir() {
+    if (path_.empty()) {
+      return;  // Nothing was created, so there is nothing to remove.
+    }
     for (const std::string& file : files_) {
       unlink(file.c_str());
     }
     rmdir((path_ + "/data").c_str());
     rmdir(path_.c_str());
   }
+
+  // True when the directory and its data/ exist. Tests REQUIRE it first.
+  [[nodiscard]] bool ok() const { return !path_.empty(); }
 
   [[nodiscard]] const std::string& path() const { return path_; }
 
@@ -289,6 +322,66 @@ void TestTimestampValues() {
   CHECK(ParseKittiTimestamp("2012-02-29 00:00:00.0") == 1330473600000000000);
 }
 
+// The result is int64_t nanoseconds since 1970-01-01, so only
+// 1677-09-21 00:12:43.145224192 to 2262-04-11 23:47:16.854775807 fits.
+void TestTimestampRange() {
+  constexpr std::int64_t kMax = std::numeric_limits<std::int64_t>::max();
+  constexpr std::int64_t kMin = std::numeric_limits<std::int64_t>::min();
+
+  // The last and first instants that fit.
+  CHECK(ParseKittiTimestamp("2262-04-11 23:47:16.854775807") == kMax);
+  CHECK(ParseKittiTimestamp("1677-09-21 00:12:43.145224192") == kMin);
+
+  // Near the limits, on both sides of the day split.
+  CHECK(ParseKittiTimestamp("2262-04-11 23:47:16.854775806") == kMax - 1);
+  CHECK(ParseKittiTimestamp("2262-04-11 00:00:00.0") ==
+        kMax - 85'636'854'775'807);
+  CHECK(ParseKittiTimestamp("2262-04-10 23:59:59.999999999").has_value());
+  CHECK(ParseKittiTimestamp("1677-09-21 00:12:43.145224193") == kMin + 1);
+  CHECK(ParseKittiTimestamp("1677-09-21 23:59:59.999999999").has_value());
+  CHECK(ParseKittiTimestamp("1677-09-22 00:00:00.0") ==
+        -9'223'286'400'000'000'000);
+
+  // One nanosecond past each limit.
+  CHECK(!ParseKittiTimestamp("2262-04-11 23:47:16.854775808"));
+  CHECK(!ParseKittiTimestamp("1677-09-21 00:12:43.145224191"));
+
+  // Well past the limits, including whole days on either side.
+  CHECK(!ParseKittiTimestamp("2262-04-12 00:00:00.0"));
+  CHECK(!ParseKittiTimestamp("1677-09-20 23:59:59.999999999"));
+  CHECK(!ParseKittiTimestamp("9999-01-01 00:00:00.0"));
+  CHECK(!ParseKittiTimestamp("9999-12-31 23:59:59.999999999"));
+  CHECK(!ParseKittiTimestamp("0001-01-01 00:00:00.0"));
+  CHECK(!ParseKittiTimestamp("0000-01-01 00:00:00.0"));
+
+  // Real KITTI times are far from the limits: the first and last lines of
+  // 2011_09_26_drive_0009_sync/oxts/timestamps.txt.
+  CHECK(ParseKittiTimestamp("2011-09-26 13:08:24.969505176") ==
+        1317042504969505176);
+  CHECK(ParseKittiTimestamp("2011-09-26 13:09:11.141366855") ==
+        1317042551141366855);
+}
+
+// Times from both ends of the range in one file: their difference is larger
+// than int64_t, but sample times are still right.
+void TestReadWholeRange() {
+  OxtsDir dir;
+  REQUIRE(dir.ok());
+  dir.WriteTimestamps(
+      "1677-09-21 00:12:43.145224192\n"
+      "2262-04-11 23:47:16.854775807\n");
+  dir.WriteData(0, NumberedLine());
+  dir.WriteData(1, NumberedLine());
+
+  const KittiReadResult result = ReadKittiOxts(dir.path());
+  REQUIRE(result.ok());
+  REQUIRE(result.samples.size() == 2);
+  CHECK(result.start_ns == std::numeric_limits<std::int64_t>::min());
+  CHECK(result.samples[0].t == 0.0);
+  // 2^64 - 1 ns, about 584.5 years.
+  CHECK(result.samples[1].t == 18446744073709551615.0 * 1e-9);
+}
+
 void TestTimestampFraction() {
   CHECK(ParseKittiTimestamp("1970-01-01 00:00:00.5") == 500000000);
   CHECK(ParseKittiTimestamp("1970-01-01 00:00:00.05") == 50000000);
@@ -355,8 +448,47 @@ void TestErrorNames() {
   CHECK(ToString(KittiError::kNone) == "no error");
 }
 
+bool Exists(const std::string& path) {
+  struct stat info {};
+  return stat(path.c_str(), &info) == 0;
+}
+
+// The fixture itself: a created directory is removed with everything the
+// test wrote, and a failed one holds no path at all.
+void TestOxtsDirLifecycle() {
+  std::string created;
+  {
+    OxtsDir dir;
+    REQUIRE(dir.ok());
+    created = dir.path();
+    CHECK(!created.empty());
+    CHECK(Exists(created + "/data"));
+    dir.WriteTimestamps("2011-09-26 13:08:24.0\n");
+    dir.WriteData(0, NumberedLine());
+    CHECK(Exists(created + "/timestamps.txt"));
+    CHECK(Exists(created + "/data/" + DataFileName(0)));
+  }
+  CHECK(!Exists(created));
+
+  // mkdtemp() fails: the parent of the pattern does not exist.
+  OxtsDir parent;
+  REQUIRE(parent.ok());
+  const std::string missing = parent.path() + "/missing";
+  {
+    OxtsDir broken(missing);
+    CHECK(!broken.ok());
+    CHECK(broken.path().empty());
+    broken.WriteTimestamps("2011-09-26 13:08:24.0\n");
+    broken.WriteData(0, NumberedLine());
+    CHECK(!Exists(missing));
+  }
+  // The broken object's destructor left the parent and its data/ alone.
+  CHECK(Exists(parent.path() + "/data"));
+}
+
 void TestReadValidDirectory() {
   OxtsDir dir;
+  REQUIRE(dir.ok());
   dir.WriteTimestamps(
       "2011-09-26 13:08:24.0\n"
       "2011-09-26 13:08:24.1\n"
@@ -386,6 +518,7 @@ void TestReadValidDirectory() {
 // records keeps every field of every line, in the order of samples.
 void TestReadKeepsFullRecords() {
   OxtsDir dir;
+  REQUIRE(dir.ok());
   dir.WriteTimestamps(
       "2011-09-26 13:08:24.0\n"
       "2011-09-26 13:08:24.1\n"
@@ -443,6 +576,7 @@ void TestReadKeepsFullRecords() {
 
 void TestReadCrlfAndTrailingBlankLines() {
   OxtsDir dir;
+  REQUIRE(dir.ok());
   dir.WriteTimestamps(
       "2011-09-26 13:08:24.0\r\n"
       "2011-09-26 13:08:24.1\r\n"
@@ -458,6 +592,7 @@ void TestReadCrlfAndTrailingBlankLines() {
 
 void TestReadMissingTimestamps() {
   OxtsDir dir;
+  REQUIRE(dir.ok());
   CHECK(FailsWith(ReadKittiOxts(dir.path()), KittiError::kNoTimestampsFile,
                   0));
   CHECK(FailsWith(ReadKittiOxts(dir.path() + "/does_not_exist"),
@@ -466,16 +601,19 @@ void TestReadMissingTimestamps() {
 
 void TestReadEmptyTimestamps() {
   OxtsDir empty;
+  REQUIRE(empty.ok());
   empty.WriteTimestamps("");
   CHECK(FailsWith(ReadKittiOxts(empty.path()), KittiError::kNoTimestamps, 0));
 
   OxtsDir blank;
+  REQUIRE(blank.ok());
   blank.WriteTimestamps("\n \r\n\n");
   CHECK(FailsWith(ReadKittiOxts(blank.path()), KittiError::kNoTimestamps, 0));
 }
 
 void TestReadBadTimestamp() {
   OxtsDir dir;
+  REQUIRE(dir.ok());
   dir.WriteTimestamps(
       "2011-09-26 13:08:24.0\n"
       "2011-09-26 13:08:24\n");
@@ -484,6 +622,7 @@ void TestReadBadTimestamp() {
   CHECK(FailsWith(ReadKittiOxts(dir.path()), KittiError::kBadTimestamp, 1));
 
   OxtsDir gap;
+  REQUIRE(gap.ok());
   gap.WriteTimestamps(
       "2011-09-26 13:08:24.0\n"
       "\n"
@@ -494,6 +633,7 @@ void TestReadBadTimestamp() {
 
 void TestReadTimeNotIncreasing() {
   OxtsDir equal;
+  REQUIRE(equal.ok());
   equal.WriteTimestamps(
       "2011-09-26 13:08:24.1\n"
       "2011-09-26 13:08:24.1\n");
@@ -503,6 +643,7 @@ void TestReadTimeNotIncreasing() {
                   1));
 
   OxtsDir backwards;
+  REQUIRE(backwards.ok());
   backwards.WriteTimestamps(
       "2011-09-26 13:08:24.1\n"
       "2011-09-26 13:08:24.2\n"
@@ -516,6 +657,7 @@ void TestReadTimeNotIncreasing() {
 
 void TestReadMissingDataFile() {
   OxtsDir dir;
+  REQUIRE(dir.ok());
   dir.WriteTimestamps(
       "2011-09-26 13:08:24.0\n"
       "2011-09-26 13:08:24.1\n"
@@ -527,6 +669,7 @@ void TestReadMissingDataFile() {
 
 void TestReadBadDataLine() {
   OxtsDir dir;
+  REQUIRE(dir.ok());
   dir.WriteTimestamps(
       "2011-09-26 13:08:24.0\n"
       "2011-09-26 13:08:24.1\n");
@@ -535,6 +678,7 @@ void TestReadBadDataLine() {
   CHECK(FailsWith(ReadKittiOxts(dir.path()), KittiError::kBadDataLine, 1));
 
   OxtsDir empty_file;
+  REQUIRE(empty_file.ok());
   empty_file.WriteTimestamps("2011-09-26 13:08:24.0\n");
   empty_file.WriteData(0, "");
   CHECK(FailsWith(ReadKittiOxts(empty_file.path()), KittiError::kBadDataLine,
@@ -543,6 +687,7 @@ void TestReadBadDataLine() {
 
 void TestReadExtraDataFile() {
   OxtsDir dir;
+  REQUIRE(dir.ok());
   dir.WriteTimestamps(
       "2011-09-26 13:08:24.0\n"
       "2011-09-26 13:08:24.1\n");
@@ -567,6 +712,7 @@ int main() {
   TestToImuSample();
 
   TestTimestampValues();
+  TestTimestampRange();
   TestTimestampFraction();
   TestTimestampCalendar();
   TestTimestampTimeOfDay();
@@ -575,6 +721,7 @@ int main() {
   TestDataFileName();
   TestErrorNames();
 
+  TestOxtsDirLifecycle();
   TestReadValidDirectory();
   TestReadKeepsFullRecords();
   TestReadCrlfAndTrailingBlankLines();
@@ -585,6 +732,7 @@ int main() {
   TestReadMissingDataFile();
   TestReadBadDataLine();
   TestReadExtraDataFile();
+  TestReadWholeRange();
 
   if (failure_count != 0) {
     std::cerr << failure_count << " checks failed\n";
