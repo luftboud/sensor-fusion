@@ -57,6 +57,10 @@ add_executable(metrics_tests tests/metrics_tests.cpp)
 target_link_libraries(metrics_tests PRIVATE sensor_fusion)
 add_test(NAME metrics_tests COMMAND metrics_tests)
 
+add_executable(alloc_tests tests/alloc_tests.cpp)
+target_link_libraries(alloc_tests PRIVATE sensor_fusion)
+add_test(NAME alloc_tests COMMAND alloc_tests)
+
 # Reports
 add_executable(kitti_run apps/report/kitti_run.cpp)
 target_link_libraries(kitti_run PRIVATE sensor_fusion)
