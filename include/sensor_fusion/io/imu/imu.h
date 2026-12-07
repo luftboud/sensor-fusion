@@ -262,6 +262,9 @@ inline ImuSample ToImuSample(double t, const OxtsRecord& record) {
 // 1970-01-01 00:00:00. The fraction may have 1 to 9 digits. The text is
 // converted as if it were UTC: KITTI does not say which time zone it uses,
 // so use the result for differences between samples, not as wall-clock time.
+// A time that does not fit in int64_t nanoseconds (before
+// 1677-09-21 00:12:43.145224192 or after 2262-04-11 23:47:16.854775807)
+// gives std::nullopt.
 inline std::optional<std::int64_t> ParseKittiTimestamp(std::string_view line) {
   const std::string_view s = internal::StripTrailingWhitespace(line);
 
@@ -307,12 +310,42 @@ inline std::optional<std::int64_t> ParseKittiTimestamp(std::string_view line) {
   }
 
   const std::int64_t seconds_of_day = (*hour * 3600) + (*minute * 60) + *second;
-  const std::chrono::nanoseconds time_of_day{
-      (seconds_of_day * 1'000'000'000) + fraction_ns};
+  // In [0, kNsPerDay).
+  const std::int64_t time_of_day_ns =
+      (seconds_of_day * 1'000'000'000) + fraction_ns;
 
-  // sys_days counts days since 1970-01-01.
-  const auto moment = std::chrono::sys_days{date} + time_of_day;
-  return static_cast<std::int64_t>(moment.time_since_epoch().count());
+  // sys_days counts days since 1970-01-01. Years 0000-9999 are a few million
+  // days, so this count itself cannot overflow.
+  const std::int64_t days =
+      std::chrono::sys_days{date}.time_since_epoch().count();
+
+  // days * kNsPerDay + time_of_day_ns must fit in int64_t, which spans
+  // 1677-09-21 00:12:43.145224192 to 2262-04-11 23:47:16.854775807. Compare
+  // against the limits split into whole days and a remainder, so no step
+  // below can overflow. C++ division truncates toward zero, so kMinDays is
+  // the first day that fits whole and kMinRemainder is negative.
+  constexpr std::int64_t kNsPerDay = 86'400'000'000'000;
+  constexpr std::int64_t kMax = std::numeric_limits<std::int64_t>::max();
+  constexpr std::int64_t kMin = std::numeric_limits<std::int64_t>::min();
+  constexpr std::int64_t kMaxDays = kMax / kNsPerDay;
+  constexpr std::int64_t kMaxRemainder = kMax % kNsPerDay;
+  constexpr std::int64_t kMinDays = kMin / kNsPerDay;
+  constexpr std::int64_t kMinRemainder = kMin % kNsPerDay;
+
+  if (days > kMaxDays ||
+      (days == kMaxDays && time_of_day_ns > kMaxRemainder)) {
+    return std::nullopt;
+  }
+  if (days < kMinDays - 1 ||
+      (days == kMinDays - 1 && time_of_day_ns < kNsPerDay + kMinRemainder)) {
+    return std::nullopt;
+  }
+  if (days == kMinDays - 1) {
+    // days * kNsPerDay alone would be below kMin; borrow one day from the
+    // time of day instead.
+    return ((days + 1) * kNsPerDay) + (time_of_day_ns - kNsPerDay);
+  }
+  return (days * kNsPerDay) + time_of_day_ns;
 }
 
 inline std::string_view ToString(KittiError error) {
@@ -389,7 +422,12 @@ inline KittiReadResult ReadKittiOxts(const std::string& oxts_dir) {
       return internal::KittiFailure(KittiError::kBadDataLine, i);
     }
 
-    const double t = static_cast<double>(*ns - result.start_ns) * 1e-9;
+    // *ns >= start_ns, but the difference of two in-range values can still
+    // exceed int64_t (1677 to 2262). Unsigned subtraction is well defined and
+    // gives the exact non-negative difference.
+    const std::uint64_t elapsed_ns = static_cast<std::uint64_t>(*ns) -
+                                     static_cast<std::uint64_t>(result.start_ns);
+    const double t = static_cast<double>(elapsed_ns) * 1e-9;
     result.samples.push_back(ToImuSample(t, *record));
     result.records.push_back(*record);
   }

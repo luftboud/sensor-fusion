@@ -4,9 +4,11 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <optional>
 #include <set>
 #include <string>
@@ -318,6 +320,66 @@ void TestTimestampValues() {
   CHECK(ParseKittiTimestamp("2011-09-26 13:08:24.969505176") ==
         1317042504969505176);
   CHECK(ParseKittiTimestamp("2012-02-29 00:00:00.0") == 1330473600000000000);
+}
+
+// The result is int64_t nanoseconds since 1970-01-01, so only
+// 1677-09-21 00:12:43.145224192 to 2262-04-11 23:47:16.854775807 fits.
+void TestTimestampRange() {
+  constexpr std::int64_t kMax = std::numeric_limits<std::int64_t>::max();
+  constexpr std::int64_t kMin = std::numeric_limits<std::int64_t>::min();
+
+  // The last and first instants that fit.
+  CHECK(ParseKittiTimestamp("2262-04-11 23:47:16.854775807") == kMax);
+  CHECK(ParseKittiTimestamp("1677-09-21 00:12:43.145224192") == kMin);
+
+  // Near the limits, on both sides of the day split.
+  CHECK(ParseKittiTimestamp("2262-04-11 23:47:16.854775806") == kMax - 1);
+  CHECK(ParseKittiTimestamp("2262-04-11 00:00:00.0") ==
+        kMax - 85'636'854'775'807);
+  CHECK(ParseKittiTimestamp("2262-04-10 23:59:59.999999999").has_value());
+  CHECK(ParseKittiTimestamp("1677-09-21 00:12:43.145224193") == kMin + 1);
+  CHECK(ParseKittiTimestamp("1677-09-21 23:59:59.999999999").has_value());
+  CHECK(ParseKittiTimestamp("1677-09-22 00:00:00.0") ==
+        -9'223'286'400'000'000'000);
+
+  // One nanosecond past each limit.
+  CHECK(!ParseKittiTimestamp("2262-04-11 23:47:16.854775808"));
+  CHECK(!ParseKittiTimestamp("1677-09-21 00:12:43.145224191"));
+
+  // Well past the limits, including whole days on either side.
+  CHECK(!ParseKittiTimestamp("2262-04-12 00:00:00.0"));
+  CHECK(!ParseKittiTimestamp("1677-09-20 23:59:59.999999999"));
+  CHECK(!ParseKittiTimestamp("9999-01-01 00:00:00.0"));
+  CHECK(!ParseKittiTimestamp("9999-12-31 23:59:59.999999999"));
+  CHECK(!ParseKittiTimestamp("0001-01-01 00:00:00.0"));
+  CHECK(!ParseKittiTimestamp("0000-01-01 00:00:00.0"));
+
+  // Real KITTI times are far from the limits: the first and last lines of
+  // 2011_09_26_drive_0009_sync/oxts/timestamps.txt.
+  CHECK(ParseKittiTimestamp("2011-09-26 13:08:24.969505176") ==
+        1317042504969505176);
+  CHECK(ParseKittiTimestamp("2011-09-26 13:09:11.141366855") ==
+        1317042551141366855);
+}
+
+// Times from both ends of the range in one file: their difference is larger
+// than int64_t, but sample times are still right.
+void TestReadWholeRange() {
+  OxtsDir dir;
+  REQUIRE(dir.ok());
+  dir.WriteTimestamps(
+      "1677-09-21 00:12:43.145224192\n"
+      "2262-04-11 23:47:16.854775807\n");
+  dir.WriteData(0, NumberedLine());
+  dir.WriteData(1, NumberedLine());
+
+  const KittiReadResult result = ReadKittiOxts(dir.path());
+  REQUIRE(result.ok());
+  REQUIRE(result.samples.size() == 2);
+  CHECK(result.start_ns == std::numeric_limits<std::int64_t>::min());
+  CHECK(result.samples[0].t == 0.0);
+  // 2^64 - 1 ns, about 584.5 years.
+  CHECK(result.samples[1].t == 18446744073709551615.0 * 1e-9);
 }
 
 void TestTimestampFraction() {
@@ -650,6 +712,7 @@ int main() {
   TestToImuSample();
 
   TestTimestampValues();
+  TestTimestampRange();
   TestTimestampFraction();
   TestTimestampCalendar();
   TestTimestampTimeOfDay();
@@ -669,6 +732,7 @@ int main() {
   TestReadMissingDataFile();
   TestReadBadDataLine();
   TestReadExtraDataFile();
+  TestReadWholeRange();
 
   if (failure_count != 0) {
     std::cerr << failure_count << " checks failed\n";
