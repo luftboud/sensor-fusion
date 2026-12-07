@@ -24,6 +24,11 @@ inline constexpr double kCriterion2MinReduction = 0.3;
 // the correction is at least this many times the error with it.
 inline constexpr double kCriterion3MinRatio = 3.0;
 
+// Criterion 6: nmea_tests runs at least this fraction of the lines, and at
+// least this fraction of the branches, of include/sensor_fusion/io/nmea/.
+// Measured with llvm-cov source-based coverage. 0.95 is 95%.
+inline constexpr double kCriterion6MinCoverage = 0.95;
+
 }  // namespace sensor_fusion
 
 #endif  // SENSOR_FUSION_EKF_TARGETS_H_

@@ -28,5 +28,5 @@ We will validate the result on public datasets that have a reference trajectory 
 3. After an artificial 15-second GNSS outage, the error at reacquisition is at least 3 times smaller than without the correction.
 4. Three optimization approaches are implemented and measured. Static matrices speed up a filter step. A test confirms that the hot path does not allocate.
 5. A batched run scales across cores at 70% efficiency or better. The speed is compared with Eigen and analyzed.
-6. The NMEA parser rejects corrupt records. The tests pass, and the parser is covered by tests.
+6. The NMEA parser rejects corrupt records. The tests pass, and they cover at least 95% of the parser's lines and at least 95% of its branches.
 7. There is a documented library, a CLI from a log to a trajectory and metrics, one figure with three trajectories, and a report with accuracy and performance tables.
