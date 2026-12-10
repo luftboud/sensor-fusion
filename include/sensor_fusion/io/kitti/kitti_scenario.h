@@ -8,6 +8,7 @@
 
 #include "sensor_fusion/ekf/scenario.h"
 #include "sensor_fusion/io/imu/imu.h"
+#include "sensor_fusion/io/local_projection.h"
 
 namespace sensor_fusion {
 
@@ -19,9 +20,6 @@ namespace sensor_fusion {
 // results match numpy in every bit where the math library does too. See
 // docs/kitti-scenario.md.
 
-// Equatorial radius of WGS-84 (m), the radius ref_ekf.py uses.
-inline constexpr double kEarthRadiusM = 6378137.0;
-
 // One planar IMU step from an OXTS record: the body-frame pair ax and wz, see
 // PlanarImu and docs/kitti-oxts-survey.md.
 inline PlanarImu ToPlanarImu(double t, const OxtsRecord& record) {
@@ -29,13 +27,6 @@ inline PlanarImu ToPlanarImu(double t, const OxtsRecord& record) {
 }
 
 namespace internal {
-
-// numpy.radians() multiplies by pi / 180 as one constant. degrees * pi / 180
-// rounds twice and can differ in the last bit.
-inline double Radians(double degrees) {
-  constexpr double kRadiansPerDegree = std::numbers::pi / 180.0;
-  return degrees * kRadiansPerDegree;
-}
 
 // Python's a % b for b > 0, as numpy.mod() computes it: the result has the
 // sign of b.
