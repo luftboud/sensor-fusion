@@ -1,19 +1,37 @@
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <iostream>
+#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include "sensor_fusion/ekf/scenario.h"
+#include "sensor_fusion/io/imu/imu.h"
+#include "sensor_fusion/io/kitti/kitti_scenario.h"
 #include "sensor_fusion/io/nmea/nmea_framer.h"
+#include "sensor_fusion/io/nmea/nmea_sentences.h"
 #include "sensor_fusion/io/nmea/nmea_tokeniser.h"
 
 namespace {
 
+using sensor_fusion::GgaSentence;
+using sensor_fusion::GnssFix;
+using sensor_fusion::ImuSample;
+using sensor_fusion::kKnotsToMps;
 using sensor_fusion::kMaxFields;
+using sensor_fusion::KittiReadResult;
+using sensor_fusion::KittiScenario;
 using sensor_fusion::NmeaFields;
+using sensor_fusion::NmeaGnssProjector;
 using sensor_fusion::NmeaParser;
+using sensor_fusion::OxtsRecord;
+using sensor_fusion::ParseGga;
+using sensor_fusion::ParseRmc;
+using sensor_fusion::RmcSentence;
+using sensor_fusion::Scenario;
 using sensor_fusion::SplitFields;
 
 int failure_count = 0;
@@ -428,6 +446,269 @@ void TestFramerOutputIntoTokeniser() {
   }
 }
 
+bool Near(double actual, double expected, double tolerance = 1e-9) {
+  return std::abs(actual - expected) <= tolerance;
+}
+
+void TestParseGgaValid() {
+  const std::optional<GgaSentence> gga = ParseGga(kGgaBody);
+  CHECK(gga.has_value());
+  if (gga.has_value()) {
+    CHECK(Near(gga->utc_seconds, 12.0 * 3600.0 + 35.0 * 60.0 + 19.0));
+    CHECK(Near(gga->latitude_deg, 48.0 + 7.038 / 60.0));
+    CHECK(Near(gga->longitude_deg, 11.0 + 31.0 / 60.0));
+    CHECK(gga->fix_quality == 1);
+    CHECK(gga->satellites == 8);
+    CHECK(Near(gga->hdop, 0.9));
+  }
+
+  // Modern talker IDs, southern/western hemispheres, fractional time.
+  for (const std::string_view tag : {"GNGGA", "GLGGA", "GAGGA", "GBGGA", "BDGGA"}) {
+    const std::string body = std::string(tag) + ",000102.50,3352.1234,S,15112.5678,W,4,12,0.75,10.0,M,0.0,M,,";
+    const std::optional<GgaSentence> parsed = ParseGga(body);
+    CHECK(parsed.has_value());
+    if (parsed.has_value()) {
+      CHECK(Near(parsed->utc_seconds, 62.5));
+      CHECK(Near(parsed->latitude_deg, -(33.0 + 52.1234 / 60.0)));
+      CHECK(Near(parsed->longitude_deg, -(151.0 + 12.5678 / 60.0)));
+      CHECK(parsed->fix_quality == 4);
+      CHECK(parsed->satellites == 12);
+      CHECK(Near(parsed->hdop, 0.75));
+    }
+  }
+
+  // Zero coordinates on S/W hemispheres must not produce negative zero, and
+  // boundary valid values are accepted.
+  const std::optional<GgaSentence> boundary = ParseGga("GPGGA,235959.999,0000.000,S,00000.000,W,8,0,0.0,,,,,,");
+  CHECK(boundary.has_value());
+  if (boundary.has_value()) {
+    CHECK(Near(boundary->utc_seconds, 86399.999));
+    CHECK(boundary->latitude_deg == 0.0 && !std::signbit(boundary->latitude_deg));
+    CHECK(boundary->longitude_deg == 0.0 && !std::signbit(boundary->longitude_deg));
+    CHECK(boundary->fix_quality == 8);
+    CHECK(boundary->satellites == 0);
+    CHECK(boundary->hdop == 0.0);
+  }
+
+  // Exact pole and antimeridian coordinates.
+  CHECK(ParseGga("GNGGA,120000,9000.000,N,18000.000,E,2,10,1.2,,,,,,").has_value());
+}
+
+void TestParseGgaRejectsQualityZeroAndCorruptFields() {
+  // Zero fix quality must be rejected.
+  CHECK(!ParseGga("GPGGA,123519,4807.038,N,01131.000,E,0,08,0.9,545.4,M,46.9,M,,").has_value());
+
+  // Wrong sentence type, talker ID, or field count.
+  CHECK(!ParseGga(kRmcBody).has_value());
+  CHECK(!ParseGga("GGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,").has_value());
+  CHECK(!ParseGga("12GGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,").has_value());
+  CHECK(!ParseGga("GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,").has_value());
+  CHECK(!ParseGga("GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,,").has_value());
+
+  // Corrupted UTC time.
+  for (const std::string_view bad_time : {"", "12351", "240000", "126000", "120060", "123519.", "123519.a", "+123519", "12:35:19", "ab3519"}) {
+    const std::string body = "GPGGA," + std::string(bad_time) + ",4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,";
+    CHECK(!ParseGga(body).has_value());
+  }
+
+  // Corrupted latitude / hemisphere.
+  for (const std::string_view bad_lat : {"", "480.038", "4860.000", "9000.001", "9100.000", "4807.", "4807.03a", "+4807.038", "48.07038"}) {
+    const std::string body = "GPGGA,123519," + std::string(bad_lat) + ",N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,";
+    CHECK(!ParseGga(body).has_value());
+  }
+  for (const std::string_view bad_ns : {"", "E", "W", "n", "NN"}) {
+    const std::string body = "GPGGA,123519,4807.038," + std::string(bad_ns) + ",01131.000,E,1,08,0.9,545.4,M,46.9,M,,";
+    CHECK(!ParseGga(body).has_value());
+  }
+
+  // Corrupted longitude / hemisphere.
+  for (const std::string_view bad_lon : {"", "1131.000", "01160.000", "18000.001", "18100.000", "01131.", "01131.00a", "-01131.000"}) {
+    const std::string body = "GPGGA,123519,4807.038,N," + std::string(bad_lon) + ",E,1,08,0.9,545.4,M,46.9,M,,";
+    CHECK(!ParseGga(body).has_value());
+  }
+  for (const std::string_view bad_ew : {"", "N", "S", "e", "EE"}) {
+    const std::string body = "GPGGA,123519,4807.038,N,01131.000," + std::string(bad_ew) + ",1,08,0.9,545.4,M,46.9,M,,";
+    CHECK(!ParseGga(body).has_value());
+  }
+
+  // Corrupted quality, satellites, HDOP.
+  for (const std::string_view bad_qual : {"", "0", "9", "-1", "+1", "1.0", "x"}) {
+    const std::string body = "GPGGA,123519,4807.038,N,01131.000,E," + std::string(bad_qual) + ",08,0.9,545.4,M,46.9,M,,";
+    CHECK(!ParseGga(body).has_value());
+  }
+  for (const std::string_view bad_sats : {"", "-1", "+8", "8.5", "08a", " 8"}) {
+    const std::string body = "GPGGA,123519,4807.038,N,01131.000,E,1," + std::string(bad_sats) + ",0.9,545.4,M,46.9,M,,";
+    CHECK(!ParseGga(body).has_value());
+  }
+  for (const std::string_view bad_hdop : {"", "-0.1", "+0.9", "nan", "inf", "0.9x", " 0.9"}) {
+    const std::string body = "GPGGA,123519,4807.038,N,01131.000,E,1,08," + std::string(bad_hdop) + ",545.4,M,46.9,M,,";
+    CHECK(!ParseGga(body).has_value());
+  }
+}
+
+void TestParseRmcValid() {
+  const std::optional<RmcSentence> rmc = ParseRmc(kRmcBody);
+  CHECK(rmc.has_value());
+  if (rmc.has_value()) {
+    CHECK(Near(rmc->utc_seconds, 12.0 * 3600.0 + 35.0 * 60.0 + 19.0));
+    CHECK(rmc->status == 'A');
+    CHECK(Near(rmc->latitude_deg, 48.0 + 7.038 / 60.0));
+    CHECK(Near(rmc->longitude_deg, 11.0 + 31.0 / 60.0));
+    CHECK(Near(rmc->speed_knots, 22.4));
+    CHECK(Near(rmc->speed_mps(), 22.4 * kKnotsToMps));
+    CHECK(Near(rmc->course_deg, 84.4));
+  }
+
+  // NMEA 2.3+ (13 fields with mode indicator) and NMEA 4.10 (14 fields).
+  const std::optional<RmcSentence> rmc_gn = ParseRmc("GNRMC,081530.25,A,4900.560865,N,00826.228065,E,0.0,360.0,260911,,,A");
+  CHECK(rmc_gn.has_value());
+  if (rmc_gn.has_value()) {
+    CHECK(Near(rmc_gn->utc_seconds, 8.0 * 3600.0 + 15.0 * 60.0 + 30.25));
+    CHECK(Near(rmc_gn->speed_knots, 0.0));
+    CHECK(Near(rmc_gn->course_deg, 360.0));
+  }
+
+  CHECK(ParseRmc("GLRMC,081530,A,4900.000,S,00826.000,W,10.5,0.0,260911,,,A,V").has_value());
+}
+
+void TestParseRmcRejectsStatusVAndCorruptFields() {
+  // Status 'V' (void) must be rejected.
+  CHECK(!ParseRmc("GPRMC,123519,V,4807.038,N,01131.000,E,022.4,084.4,230394,003.1,W").has_value());
+
+  // Other invalid status values.
+  for (const std::string_view bad_status : {"", "a", "AA", "N", "0"}) {
+    const std::string body = "GPRMC,123519," + std::string(bad_status) + ",4807.038,N,01131.000,E,022.4,084.4,230394,003.1,W";
+    CHECK(!ParseRmc(body).has_value());
+  }
+
+  // Wrong sentence type or field count.
+  CHECK(!ParseRmc(kGgaBody).has_value());
+  CHECK(!ParseRmc("GPRMC,123519,A,4807.038,N,01131.000,E,022.4,084.4,230394,0").has_value());
+  CHECK(!ParseRmc("GPRMC,123519,A,4807.038,N,01131.000,E,022.4,084.4,230394,,,A,V,X").has_value());
+
+  // Corrupted time and coordinates.
+  CHECK(!ParseRmc("GPRMC,250000,A,4807.038,N,01131.000,E,022.4,084.4,230394,003.1,W").has_value());
+  CHECK(!ParseRmc("GPRMC,123519,A,4865.038,N,01131.000,E,022.4,084.4,230394,003.1,W").has_value());
+  CHECK(!ParseRmc("GPRMC,123519,A,4807.038,N,18500.000,E,022.4,084.4,230394,003.1,W").has_value());
+
+  // Corrupted speed or course.
+  for (const std::string_view bad_speed : {"", "-1.0", "+5.0", "nan", "inf", "abc"}) {
+    const std::string body = "GPRMC,123519,A,4807.038,N,01131.000,E," + std::string(bad_speed) + ",084.4,230394,003.1,W";
+    CHECK(!ParseRmc(body).has_value());
+  }
+  for (const std::string_view bad_course : {"", "-0.1", "360.1", "+84.4", "nan", "inf", "abc"}) {
+    const std::string body = "GPRMC,123519,A,4807.038,N,01131.000,E,022.4," + std::string(bad_course) + ",230394,003.1,W";
+    CHECK(!ParseRmc(body).has_value());
+  }
+}
+
+void TestProjectionMatchesKittiScenario() {
+  // Build a two-point KITTI drive and verify NmeaGnssProjector gives the exact
+  // same east/north values as KittiScenario().
+  KittiReadResult drive;
+  const double lat0 = 49.0 + 0.560865 / 60.0;
+  const double lon0 = 8.0 + 26.228065 / 60.0;
+  const double lat1 = 49.0 + 0.566865 / 60.0;
+  const double lon1 = 8.0 + 26.238065 / 60.0;
+
+  OxtsRecord r0;
+  r0.lat = lat0;
+  r0.lon = lon0;
+  OxtsRecord r1;
+  r1.lat = lat1;
+  r1.lon = lon1;
+  drive.records = {r0, r1};
+  drive.samples = {ImuSample{.t = 0.0, .accel = {}, .gyro = {}}, ImuSample{.t = 1.0, .accel = {}, .gyro = {}}};
+  const Scenario kitti = KittiScenario(drive);
+
+  NmeaGnssProjector projector;
+  const std::optional<GnssFix> fix0 = projector.ProjectFix(1000.0, lat0, lon0);
+  const std::optional<GnssFix> fix1 = projector.ProjectFix(1001.5, lat1, lon1);
+  CHECK(fix0.has_value() && fix1.has_value());
+  if (fix0.has_value() && fix1.has_value()) {
+    CHECK(fix0->t == 0.0);
+    CHECK(fix0->east == 0.0 && fix0->north == 0.0);
+    CHECK(Near(fix1->t, 1.5));
+    CHECK(Near(fix1->east, kitti.reference[1].state.east, 1e-12));
+    CHECK(Near(fix1->north, kitti.reference[1].state.north, 1e-12));
+  }
+
+  // Invalid inputs to ProjectFix are rejected.
+  CHECK(!projector.ProjectFix(std::numeric_limits<double>::quiet_NaN(), lat1, lon1).has_value());
+  CHECK(!projector.ProjectFix(-1.0, lat1, lon1).has_value());
+  CHECK(!projector.ProjectFix(86400.0, lat1, lon1).has_value());
+  CHECK(!projector.ProjectFix(1002.0, 91.0, lon1).has_value());
+  CHECK(!projector.ProjectFix(1002.0, lat1, -181.0).has_value());
+}
+
+void TestProjectorOriginIgnoresInvalidAndHandlesMidnight() {
+  NmeaGnssProjector projector;
+  CHECK(!projector.has_origin());
+
+  // Invalid fixes and non-GGA/RMC sentences before the first valid fix must not
+  // establish the origin.
+  CHECK(!projector.PushSentence("GPGGA,235950,4807.038,N,01131.000,E,0,00,99.9,545.4,M,46.9,M,,").has_value());
+  CHECK(!projector.PushSentence("GPRMC,235951,V,4807.038,N,01131.000,E,0.0,0.0,230394,,,N").has_value());
+  CHECK(!projector.PushSentence("GPVTG,054.7,T,034.4,M,005.5,N,010.2,K").has_value());
+  CHECK(!projector.has_origin());
+
+  // First valid fix sets the origin.
+  const std::optional<GnssFix> first = projector.PushSentence("GNGGA,235958.00,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,");
+  CHECK(projector.has_origin());
+  CHECK(first.has_value());
+  if (first.has_value()) {
+    CHECK(first->t == 0.0 && first->east == 0.0 && first->north == 0.0);
+  }
+
+  // Next fix crosses UTC midnight (23:59:58 -> 00:00:02.5 = +4.5 s).
+  const std::optional<GnssFix> after_midnight = projector.PushSentence("GNRMC,000002.50,A,4807.098,N,01131.060,E,010.0,045.0,240394,,,A");
+  CHECK(after_midnight.has_value());
+  if (after_midnight.has_value()) {
+    CHECK(Near(after_midnight->t, 4.5));
+    CHECK(after_midnight->east > 0.0);
+    CHECK(after_midnight->north > 0.0);
+  }
+
+  projector.Reset();
+  CHECK(!projector.has_origin());
+}
+
+void TestEndToEndNmeaStreamToGnssFixes() {
+  std::string stream = "noise";
+  // Bad checksum (should be dropped by framer).
+  stream += "$GPGGA,120000,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*00\r\n";
+  // Quality 0 (framed OK, rejected by GGA parser).
+  stream += Frame("GPGGA,120001,4807.038,N,01131.000,E,0,00,99.9,545.4,M,46.9,M,,");
+  // Status V (framed OK, rejected by RMC parser).
+  stream += Frame("GNRMC,120002,V,4807.038,N,01131.000,E,0.0,0.0,230394,,,N");
+  // Valid GGA -> becomes origin (t = 0, east = 0, north = 0).
+  stream += Frame("GNGGA,120005.00,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,");
+  // Unsupported sentence type -> ignored.
+  stream += Frame("GPGSV,1,1,04,01,40,083,46");
+  // Valid RMC 1 second later, moved north by 1 arcminute (~1855.3 m).
+  stream += Frame("GNRMC,120006.00,A,4808.038,N,01131.000,E,012.0,000.0,230394,,,A");
+
+  NmeaParser framer;
+  NmeaGnssProjector projector;
+  std::vector<GnssFix> fixes;
+  for (const char byte : stream) {
+    if (framer.ReceiveByte(static_cast<unsigned char>(byte))) {
+      const std::optional<GnssFix> fix = projector.PushSentence(framer.sentence());
+      if (fix.has_value()) {
+        fixes.push_back(*fix);
+      }
+    }
+  }
+
+  CHECK(fixes.size() == 2);
+  if (fixes.size() == 2) {
+    CHECK(fixes[0].t == 0.0 && fixes[0].east == 0.0 && fixes[0].north == 0.0);
+    CHECK(Near(fixes[1].t, 1.0));
+    CHECK(Near(fixes[1].east, 0.0));
+    CHECK(Near(fixes[1].north, sensor_fusion::kEarthRadiusM * sensor_fusion::internal::Radians(1.0 / 60.0), 1e-9));
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -464,6 +745,14 @@ int main() {
   TestPushCapacity();
   TestFieldsPointIntoSentence();
   TestFramerOutputIntoTokeniser();
+
+  TestParseGgaValid();
+  TestParseGgaRejectsQualityZeroAndCorruptFields();
+  TestParseRmcValid();
+  TestParseRmcRejectsStatusVAndCorruptFields();
+  TestProjectionMatchesKittiScenario();
+  TestProjectorOriginIgnoresInvalidAndHandlesMidnight();
+  TestEndToEndNmeaStreamToGnssFixes();
 
   if (failure_count != 0) {
     std::cerr << failure_count << " checks failed\n";
