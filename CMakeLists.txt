@@ -9,6 +9,9 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+set(THREADS_PREFER_PTHREAD_FLAG ON)
+find_package(Threads REQUIRED)
+
 add_library(sensor_fusion INTERFACE)
 add_library(sensor_fusion::sensor_fusion ALIAS sensor_fusion)
 
@@ -17,6 +20,7 @@ target_include_directories(sensor_fusion INTERFACE
     $<INSTALL_INTERFACE:include>)
 
 target_compile_features(sensor_fusion INTERFACE cxx_std_20)
+target_link_libraries(sensor_fusion INTERFACE Threads::Threads)
 
 # Tests
 enable_testing()
@@ -45,6 +49,10 @@ add_executable(ekf_tests tests/ekf_tests.cpp)
 target_link_libraries(ekf_tests PRIVATE sensor_fusion)
 add_test(NAME ekf_tests COMMAND ekf_tests)
 
+add_executable(ekf_batch_tests tests/ekf_batch_tests.cpp)
+target_link_libraries(ekf_batch_tests PRIVATE sensor_fusion)
+add_test(NAME ekf_batch_tests COMMAND ekf_batch_tests)
+
 add_executable(gnss_csv_tests tests/gnss_csv_tests.cpp)
 target_link_libraries(gnss_csv_tests PRIVATE sensor_fusion)
 add_test(NAME gnss_csv_tests COMMAND gnss_csv_tests)
@@ -58,6 +66,9 @@ target_link_libraries(metrics_tests PRIVATE sensor_fusion)
 add_test(NAME metrics_tests COMMAND metrics_tests)
 
 # Reports
+add_executable(batch_scaling apps/report/batch_scaling.cpp)
+target_link_libraries(batch_scaling PRIVATE sensor_fusion)
+
 add_executable(kitti_run apps/report/kitti_run.cpp)
 target_link_libraries(kitti_run PRIVATE sensor_fusion)
 add_test(NAME kitti_run_tests

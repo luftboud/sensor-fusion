@@ -8,36 +8,50 @@ Success criteria of [docs/project.md](../project.md), measured by `tools/report.
 
 | Key | Value |
 | --- | --- |
-| commit | 0bceb00 (uncommitted changes) |
-| branch | luftboud/feat/report-script |
-| date | 2026-11-28 |
-| platform | Darwin 25.5.0 arm64 |
+| commit | 446f8f8 (uncommitted changes) |
+| branch | dvlad/feat/parallel-ekf |
+| date | 2026-12-12 |
+| platform | Darwin 27.2.0 arm64 |
 | cpu_cores | 8 |
-| compiler | Apple clang version 17.0.0 (clang-1700.6.4.2) |
-| build_type | Release |
-| cmake | cmake version 4.3.1 |
-| python | 3.14.6 |
-| filterpy | 2.0.0 |
+| compiler | Apple clang version 21.0.0 (clang-2100.1.1.101) |
+| build_type | (none) |
+| cmake | cmake version 4.1.1 |
+| python | 3.14.3 |
+| filterpy | not installed |
 
 ## Criteria
 
 | Criterion | Target | Measured | Status | Source | Note |
 | --- | --- | --- | --- | --- | --- |
-| 1 | max \|own-filterpy\| <= 1e-09 | max 6e-14 | met | filterpy_compare.json | KITTI drive, both runs, position, yaw, speed and std; filterpy 2.0.0 |
+| 1 | max \|own-filterpy\| <= 1e-09 | n/a | **not run** | filterpy_compare.json | the filterpy comparison did not run |
 | 2 | >= 30% below raw GNSS | median 36.5%, min 26.9%, max 44.9%, 19/20 seeds | **not met** | accuracy.json | synthetic drive, every seed must meet the target |
 | 3 | >= 3x at reacquisition | median 2.23x, min 1.13x, max 4.03x, 4/20 seeds | **not met** | accuracy.json | synthetic drive, every seed must meet the target |
 | 4 | 3 optimizations; no hot-path alloc | n/a | **not measured** | - | benchmarks are not implemented yet |
-| 5 | >= 70% scaling; vs Eigen | n/a | **not measured** | - | batched run is not implemented yet |
-| 6 | NMEA rejects corrupt; tests pass; covered | nmea_tests passed; 11/11 tests pass | **partial** | ctest.xml | coverage not measured yet |
-| 7 | docs, CLI, 3-trajectory figure, report | 2/3 parts | **partial** | files | missing: CLI apps/cli/main.cpp; performance tables wait for criteria 4-5 |
+| 5 | >= 70% scaling; vs Eigen | min 77.5% at 8 workers | **partial** | batch_scaling.json | all parallel measurements meet the scaling target; Eigen comparison pending |
+| 6 | NMEA rejects corrupt; tests pass; covered | nmea_tests passed; 12/12 tests pass | **partial** | ctest.xml | coverage not measured yet |
+| 7 | docs, CLI, 3-trajectory figure, report | 1/3 parts | **partial** | files | missing: CLI apps/cli/main.cpp, trajectory figure; optimization and Eigen measurements pending |
 
 Details: [accuracy.md](accuracy.md) (synthetic drive, criteria 2 and 3) and [kitti.md](kitti.md) (KITTI drive, criterion 1 and information metrics).
+
+## Parallel scaling
+
+Static EKF on 128 seeded demo drives with 6501 IMU steps each. Times are medians of 5 runs after warm-up. The timed section includes launching and joining workers and allocating and filling trajectories. Input generation is outside the timer.
+
+| Workers | Wall time, s | Speedup | Efficiency | CPUs busy |
+| --- | --- | --- | --- | --- |
+| 1 | 1.6561 | 1.00x | 100.0% | 1.00 |
+| 2 | 0.8231 | 2.01x | 100.6% | 1.99 |
+| 4 | 0.4179 | 3.96x | 99.1% | 3.98 |
+| 8 | 0.2672 | 6.20x | 77.5% | 7.50 |
+
+The system reported 8 hardware threads. The scheduler chooses which CPUs execute the workers. CPUs busy is process CPU time divided by wall time for the median run. A value below the worker count indicates time spent waiting or off CPU. If workers stay busy as efficiency drops, each CPU-second produces less work than in the baseline. Core speeds and contention for shared resources can affect that throughput. These timings do not isolate those costs.
 
 ## Tests
 
 | Test | Result |
 | --- | --- |
 | accuracy_tests | passed |
+| ekf_batch_tests | passed |
 | ekf_tests | passed |
 | gnss_csv_tests | passed |
 | imu_tests | passed |
@@ -53,10 +67,11 @@ Details: [accuracy.md](accuracy.md) (synthetic drive, criteria 2 and 3) and [kit
 
 | Step | Status | Exit | Seconds | Command |
 | --- | --- | --- | --- | --- |
-| configure | ok | 0 | 0.3 | `cmake -S . -B build` |
-| build | ok | 0 | 0.2 | `cmake --build build --parallel` |
-| ctest | ok | 0 | 0.3 | `ctest --test-dir build --output-on-failure --output-junit report/ctest.xml` |
-| accuracy | ok | 0 | 0.2 | `build/accuracy --out build/report/accuracy` |
-| ref_ekf | ok | 0 | 1.2 | `.venv/bin/python foreign_impl/ref_ekf.py data/kitti/2011_09_26/2011_09_26_drive_0009_sync/oxts --out build/report/kitti` |
-| kitti_run | ok | 0 | 0.0 | `build/kitti_run --oxts data/kitti/2011_09_26/2011_09_26_drive_0009_sync/oxts --gnss build/report/kitti/gnss_full.csv --gnss-outage build/report/kitti/gnss_outage.csv --out build/report/kitti` |
-| filterpy compare | ok | 0 | 1.2 | `.venv/bin/python foreign_impl/ref_ekf.py data/kitti/2011_09_26/2011_09_26_drive_0009_sync/oxts --out build/report/kitti --own build/report/kitti/kitti_estimates.csv --own-outage build/report/kitti/kitti_estimates_outage.csv --json build/report/kitti/filterpy_compare.json` |
+| configure | ok | 0 | 0.6 | `cmake -S . -B build-release` |
+| build | ok | 0 | 2.1 | `cmake --build build-release --parallel` |
+| ctest | ok | 0 | 3.0 | `ctest --test-dir build-release --output-on-failure --output-junit report/ctest.xml` |
+| accuracy | ok | 0 | 0.9 | `build-release/accuracy --out build-release/report/accuracy` |
+| ref_ekf | not run |  | 0.0 | no KITTI oxts data at /Users/mac/CLionProjects/sensor-fusion/data/kitti/2011_09_26/2011_09_26_drive_0009_sync/oxts (see data/README.md) |
+| kitti_run | not run |  | 0.0 | no KITTI oxts data at /Users/mac/CLionProjects/sensor-fusion/data/kitti/2011_09_26/2011_09_26_drive_0009_sync/oxts (see data/README.md) |
+| filterpy compare | not run |  | 0.0 | no KITTI oxts data at /Users/mac/CLionProjects/sensor-fusion/data/kitti/2011_09_26/2011_09_26_drive_0009_sync/oxts (see data/README.md) |
+| batch_scaling | ok | 0 | 19.3 | `build-release/batch_scaling --out build-release/report/batch_scaling` |
