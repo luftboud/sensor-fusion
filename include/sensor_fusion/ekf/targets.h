@@ -24,6 +24,9 @@ inline constexpr double kCriterion2MinReduction = 0.3;
 // the correction is at least this many times the error with it.
 inline constexpr double kCriterion3MinRatio = 3.0;
 
+// Criterion 5: T1 / (workers * T_workers) at every measured worker count.
+inline constexpr double kCriterion5MinEfficiency = 0.7;
+
 // Criterion 6: nmea_tests runs at least this fraction of the lines, and at
 // least this fraction of the branches, of include/sensor_fusion/io/nmea/.
 // Measured with llvm-cov source-based coverage. 0.95 is 95%.
