@@ -77,6 +77,22 @@ python tools/report.py --python .venv/bin/python
 
 Only `met` is a pass. `not run`, `not measured`, `stale` and `partial` are not. `--strict` makes any of them exit with status 1.
 
+### Parallel EKF
+
+Include `sensor_fusion/ekf/ekf_batch.h` and call
+`RunEkfBatch(drives, worker_count, config)` with a sequence of `Scenario`
+objects. Each result is the trajectory for the drive at the same index.
+For synthetic runs, generate one scenario per seed before calling the batch API.
+
+Use a Release build to measure scaling. The report runs `batch_scaling`,
+writes its JSON under the build directory, and includes wall time, speedup,
+and efficiency for each worker count in the summary.
+
+```bash
+cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release
+python tools/report.py --build-dir build-release
+```
+
 ## Contributing
 
 Branch names, commit messages, and rebase merges are described in [CONTRIBUTING.md](CONTRIBUTING.md). GitHub Actions runs the build, sanitizers, and lint checks on every push and pull request.

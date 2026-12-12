@@ -8,30 +8,44 @@ Success criteria of [docs/project.md](../project.md), measured by `tools/report.
 
 | Key | Value |
 | --- | --- |
-| commit | 7edc755 (uncommitted changes) |
-| branch | cossack223/feat/ref-ekf-bias-states |
+| commit | 5d7de86 (uncommitted changes) |
+| branch | HEAD |
 | date | 2026-12-20 |
-| platform | Linux 6.8.0-149-generic x86_64 |
-| cpu_cores | 18 |
-| compiler | g++ (Ubuntu 13.4.0-6ubuntu1~22~ppa2) 13.4.0 |
+| platform | Darwin 25.5.0 arm64 |
+| cpu_cores | 8 |
+| compiler | Apple clang version 17.0.0 (clang-1700.6.4.2) |
 | build_type | Release |
-| cmake | cmake version 3.22.1 |
-| python | 3.10.12 |
+| cmake | cmake version 4.3.1 |
+| python | 3.14.6 |
 | filterpy | 2.0.0 |
 
 ## Criteria
 
 | Criterion | Target | Measured | Status | Source | Note |
 | --- | --- | --- | --- | --- | --- |
-| 1 | max \|own-filterpy\| <= 1e-09 | max 5.7e-14 | met | filterpy_compare.json | KITTI drive, both runs, position, yaw, speed and std; filterpy 2.0.0 |
+| 1 | max \|own-filterpy\| <= 1e-09 | max 6e-14 | met | filterpy_compare.json | KITTI drive, both runs, position, yaw, speed and std; filterpy 2.0.0 |
 | 2 | >= 30% below raw GNSS | median 67.7%, min 56.0%, max 74.9%, 20/20 seeds | met | accuracy.json | synthetic drive, known start, every seed must meet the target |
 | 3 | >= 3x at reacquisition | median 7.23x, min 3.59x, max 22.26x, 20/20 seeds | met | accuracy.json | synthetic drive, known start, every seed must meet the target |
 | 4 | 3 optimizations; no hot-path alloc | n/a | **not measured** | - | benchmarks are not implemented yet |
-| 5 | >= 70% scaling; vs Eigen | n/a | **not measured** | - | batched run is not implemented yet |
-| 6 | NMEA rejects corrupt; tests pass; >= 95% lines and branches | nmea_tests passed; 13/13 tests pass | **partial** | ctest.xml | coverage not measured: not found: llvm-profdata, llvm-cov |
-| 7 | docs, CLI, 3-trajectory figure, report | 2/3 parts | **partial** | files | missing: CLI apps/cli/main.cpp; performance tables wait for criteria 4-5 |
+| 5 | >= 70% scaling; vs Eigen | min 62.0% at 8 workers | **not met** | batch_scaling.json | speedup at the lowest efficiency was 4.96x with 8 workers requested, averaging 6.49 CPUs busy; see the parallel scaling measurements |
+| 5 |  vs Eigen | n/a | **not measured** | - | comparison with eigen is not implemented yet |
+| 6 | NMEA rejects corrupt; tests pass; >= 95% lines and branches | nmea_tests passed; 14/14 tests pass; lines 94.1% (382/406); branches 89.6% (199/222) | **not met** | ctest.xml, nmea_coverage.json | llvm-cov of include/sensor_fusion/io/nmea/ under nmea_tests; below target: lines, branches |
+| 7 | docs, CLI, 3-trajectory figure, report | 2/3 parts | **partial** | files | missing: CLI apps/cli/main.cpp; optimization and Eigen measurements pending |
 
 Details: [accuracy.md](accuracy.md) (synthetic drive, criteria 2 and 3) and [kitti.md](kitti.md) (KITTI drive, criterion 1 and information metrics).
+
+## Parallel scaling
+
+Static EKF on 128 seeded demo drives with 6501 IMU steps each. Times are medians of 5 runs after warm-up. The timed section includes launching and joining workers and allocating and filling trajectories. Input generation is outside the timer.
+
+| Workers | Wall time, s | Speedup | Efficiency | CPUs busy |
+| --- | --- | --- | --- | --- |
+| 1 | 0.6799 | 1.00x | 100.0% | 1.00 |
+| 2 | 0.3448 | 1.97x | 98.6% | 2.00 |
+| 4 | 0.1820 | 3.73x | 93.4% | 3.96 |
+| 8 | 0.1371 | 4.96x | 62.0% | 6.49 |
+
+The system reported 8 hardware threads. The scheduler chooses which CPUs execute the workers. CPUs busy is process CPU time divided by wall time for the median run. A value below the worker count indicates time spent waiting or off CPU. If workers stay busy as efficiency drops, each CPU-second produces less work than in the baseline. Core speeds and contention for shared resources can affect that throughput. These timings do not isolate those costs.
 
 ## Tests
 
@@ -39,6 +53,7 @@ Details: [accuracy.md](accuracy.md) (synthetic drive, criteria 2 and 3) and [kit
 | --- | --- |
 | accuracy_tests | passed |
 | alloc_tests | passed |
+| ekf_batch_tests | passed |
 | ekf_consistency_tests | passed |
 | ekf_tests | passed |
 | gnss_csv_tests | passed |
@@ -55,16 +70,17 @@ Details: [accuracy.md](accuracy.md) (synthetic drive, criteria 2 and 3) and [kit
 
 | Step | Status | Exit | Seconds | Command |
 | --- | --- | --- | --- | --- |
-| configure | ok | 0 | 0.0 | `cmake -S . -B build-gcc` |
-| build | ok | 0 | 2.9 | `cmake --build build-gcc --parallel` |
-| ctest | ok | 0 | 3.6 | `ctest --test-dir build-gcc --output-on-failure --output-junit report/ctest.xml` |
-| coverage configure | not run |  | 0.0 | not found: llvm-profdata, llvm-cov |
-| coverage build | not run |  | 0.0 | not found: llvm-profdata, llvm-cov |
-| coverage run | not run |  | 0.0 | not found: llvm-profdata, llvm-cov |
-| coverage merge | not run |  | 0.0 | not found: llvm-profdata, llvm-cov |
-| coverage export | not run |  | 0.0 | not found: llvm-profdata, llvm-cov |
-| accuracy | ok | 0 | 0.3 | `build-gcc/accuracy --out build-gcc/report/accuracy` |
-| ref_ekf | ok | 0 | 1.9 | `.venv/bin/python foreign_impl/ref_ekf.py data/kitti/2011_09_26/2011_09_26_drive_0009_sync/oxts --out build-gcc/report/kitti` |
-| kitti_run | ok | 0 | 0.0 | `build-gcc/kitti_run --oxts data/kitti/2011_09_26/2011_09_26_drive_0009_sync/oxts --gnss build-gcc/report/kitti/gnss_full.csv --gnss-outage build-gcc/report/kitti/gnss_outage.csv --out build-gcc/report/kitti` |
-| filterpy compare | ok | 0 | 1.9 | `.venv/bin/python foreign_impl/ref_ekf.py data/kitti/2011_09_26/2011_09_26_drive_0009_sync/oxts --out build-gcc/report/kitti --own build-gcc/report/kitti/kitti_estimates.csv --own-outage build-gcc/report/kitti/kitti_estimates_outage.csv --json build-gcc/report/kitti/filterpy_compare.json` |
-| trajectories | ok | 0 | 1.5 | `.venv/bin/python tools/plot_trajectories.py --estimates build-gcc/report/kitti/kitti_estimates.csv --gnss build-gcc/report/kitti/gnss_full.csv --oxts data/kitti/2011_09_26/2011_09_26_drive_0009_sync/oxts --out docs/report/trajectories.png` |
+| configure | ok | 0 | 0.1 | `cmake -S . -B build-release` |
+| build | ok | 0 | 8.9 | `cmake --build build-release --parallel` |
+| ctest | ok | 0 | 8.5 | `ctest --test-dir build-release --output-on-failure --output-junit report/ctest.xml` |
+| coverage configure | ok | 0 | 0.6 | `cmake -S . -B build-release/coverage -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Debug '-DCMAKE_CXX_FLAGS=-fprofile-instr-generate -fcoverage-mapping'` |
+| coverage build | ok | 0 | 1.2 | `cmake --build build-release/coverage --target nmea_tests --parallel` |
+| coverage run | ok | 0 | 0.3 | `build-release/coverage/nmea_tests` |
+| coverage merge | ok | 0 | 0.0 | `xcrun llvm-profdata merge -sparse build-release/coverage/nmea_tests.profraw -o build-release/coverage/nmea_tests.profdata` |
+| coverage export | ok | 0 | 0.0 | `xcrun llvm-cov export -summary-only build-release/coverage/nmea_tests -instr-profile build-release/coverage/nmea_tests.profdata include/sensor_fusion/io/nmea/` |
+| accuracy | ok | 0 | 0.3 | `build-release/accuracy --out build-release/report/accuracy` |
+| ref_ekf | ok | 0 | 3.9 | `.venv/bin/python foreign_impl/ref_ekf.py data/kitti/2011_09_26/2011_09_26_drive_0009_sync/oxts --out build-release/report/kitti` |
+| kitti_run | ok | 0 | 0.0 | `build-release/kitti_run --oxts data/kitti/2011_09_26/2011_09_26_drive_0009_sync/oxts --gnss build-release/report/kitti/gnss_full.csv --gnss-outage build-release/report/kitti/gnss_outage.csv --out build-release/report/kitti` |
+| filterpy compare | ok | 0 | 1.0 | `.venv/bin/python foreign_impl/ref_ekf.py data/kitti/2011_09_26/2011_09_26_drive_0009_sync/oxts --out build-release/report/kitti --own build-release/report/kitti/kitti_estimates.csv --own-outage build-release/report/kitti/kitti_estimates_outage.csv --json build-release/report/kitti/filterpy_compare.json` |
+| trajectories | ok | 0 | 0.4 | `.venv/bin/python tools/plot_trajectories.py --estimates build-release/report/kitti/kitti_estimates.csv --gnss build-release/report/kitti/gnss_full.csv --oxts data/kitti/2011_09_26/2011_09_26_drive_0009_sync/oxts --out docs/report/trajectories.png` |
+| batch_scaling | ok | 0 | 8.8 | `build-release/batch_scaling --out build-release/report/batch_scaling` |
