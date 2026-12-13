@@ -612,7 +612,7 @@ def accuracy_md(accuracy):
     return "\n".join(parts) + "\n"
 
 
-def kitti_md(metrics, compare, reason):
+def kitti_md(metrics, compare, reason, has_figure=False):
     parts = [GENERATED, "", "# KITTI drive", "",
              "Information only: criteria 2 and 3 are judged on the synthetic "
              "drive (see [accuracy.md](accuracy.md)). Criterion 1 uses the "
@@ -659,6 +659,9 @@ def kitti_md(metrics, compare, reason):
         parts += [f"filterpy {compare.get('filterpy_version')}; "
                   "max |own - filterpy| per column.", "",
                   md_table(("Run", "Rows", *columns), rows)]
+    if has_figure:
+        parts += ["", "## Trajectories", "",
+                  "![KITTI trajectories: reference, EKF (C++), and raw GNSS](trajectories.png)"]
     return "\n".join(parts) + "\n"
 
 
@@ -742,22 +745,21 @@ def main():
     figure = None
     if not (oxts / "timestamps.txt").is_file():
         kitti_reason = f"no KITTI oxts data at {oxts} (see data/README.md)"
-        for name in ("ref_ekf", "kitti_run", "filterpy compare"):
+        for name in ("ref_ekf", "kitti_run", "filterpy compare", "trajectories"):
             skip_step(steps, name, kitti_reason)
     elif python_module_version(args.python, "filterpy") is None:
         kitti_reason = (f"{args.python} cannot import filterpy; install "
                         "tools/requirements.txt or pass --python")
-        for name in ("ref_ekf", "kitti_run", "filterpy compare"):
+        for name in ("ref_ekf", "kitti_run", "filterpy compare", "trajectories"):
             skip_step(steps, name, kitti_reason)
     elif not kitti_program.is_file():
         kitti_reason = f"{kitti_program} is not built"
-        for name in ("ref_ekf", "kitti_run", "filterpy compare"):
+        for name in ("ref_ekf", "kitti_run", "filterpy compare", "trajectories"):
             skip_step(steps, name, kitti_reason)
     else:
         ref = [args.python, ROOT / "foreign_impl/ref_ekf.py", oxts, "--out", kitti]
         reference = run_step(steps, "ref_ekf", ref)
         if reference.ok:
-            figure = kitti / "trajectories.png"
             own = run_step(steps, "kitti_run", [
                 kitti_program, "--oxts", oxts,
                 "--gnss", kitti / "gnss_full.csv",
@@ -769,13 +771,23 @@ def main():
                         "--own-outage", kitti / "kitti_estimates_outage.csv",
                         "--json", compare_path]).ok:
                     compare = read_json(compare_path)
+                figure_path = (kitti if args.no_docs else DOCS_REPORT) / "trajectories.png"
+                if run_step(steps, "trajectories", [
+                        args.python, ROOT / "tools/plot_trajectories.py",
+                        "--estimates", kitti / "kitti_estimates.csv",
+                        "--gnss", kitti / "gnss_full.csv",
+                        "--oxts", oxts,
+                        "--out", figure_path]).ok:
+                    figure = figure_path
             else:
                 kitti_reason = "kitti_run failed"
                 skip_step(steps, "filterpy compare", kitti_reason)
+                skip_step(steps, "trajectories", kitti_reason)
         else:
             kitti_reason = "ref_ekf.py failed"
             skip_step(steps, "kitti_run", kitti_reason)
             skip_step(steps, "filterpy compare", kitti_reason)
+            skip_step(steps, "trajectories", kitti_reason)
 
     # 4. Verdicts and output.
     targets = read_targets()
@@ -788,7 +800,9 @@ def main():
         DOCS_REPORT.mkdir(parents=True, exist_ok=True)
         (DOCS_REPORT / "summary.md").write_text(summary_md(env, criteria, tests, steps))
         (DOCS_REPORT / "accuracy.md").write_text(accuracy_md(accuracy))
-        (DOCS_REPORT / "kitti.md").write_text(kitti_md(metrics, compare, kitti_reason))
+        (DOCS_REPORT / "kitti.md").write_text(
+            kitti_md(metrics, compare, kitti_reason,
+                     has_figure=figure is not None and figure.is_file()))
         docs = f"{DOCS_REPORT.relative_to(ROOT)}/summary.md, accuracy.md, kitti.md"
     UI.final(env, criteria, failed_steps, docs)
 
