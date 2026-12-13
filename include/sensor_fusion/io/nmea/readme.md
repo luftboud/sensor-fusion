@@ -83,33 +83,6 @@ stateDiagram-v2
 - Підтримуються обидва варіанти кінця рядка: `\r\n` і `\n`.
 - Hex-цифри контрольної суми приймаються як великими, так і малими літерами.
 
-## Використання
-
-```cpp
-#include "sensor_fusion/io/nmea/nmea_framer.h"
-#include "sensor_fusion/io/nmea/nmea_sentences.h"
-
-sensor_fusion::NmeaParser parser;
-sensor_fusion::NmeaGnssProjector projector;
-
-for (const char c : data) {
-  if (parser.ReceiveByte(static_cast<unsigned char>(c))) {
-    std::string_view sentence = parser.sentence();
-    // sentence містить символи між $ і *, наприклад:
-    // GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,
-
-    if (auto gga = sensor_fusion::ParseGga(sentence)) {
-      // Доступні: utc_seconds, latitude_deg, longitude_deg,
-      // fix_quality, satellites, hdop
-    }
-
-    if (auto fix = projector.PushSentence(sentence)) {
-      // GnssFix{t, east, north} у метрах від першого валідного фіксу
-    }
-  }
-}
-```
-
 ### API
 
 #### Виділення речень (`nmea_framer.h`)
