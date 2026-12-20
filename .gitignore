@@ -78,6 +78,7 @@ Testing/
 
 # Local Python environment for tools/kitti_oxts_survey.py
 .venv/
+*/__pycache__
 
 # CMake user presets
 CMakeUserPresets.json
