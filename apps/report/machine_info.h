@@ -1,8 +1,10 @@
 // Describes the CPU that batch_scaling runs on: operating system, ISA, model,
 // core classes (performance, efficiency or uniform), SMT and the number of
 // CPUs this process may use. macOS, Linux and Windows are detected; on other
-// systems only the logical CPU count is known. ScalingWorkerCounts picks the
-// worker counts batch_scaling measures on that machine.
+// systems only the logical CPU count is known. On Linux and Windows the CPU
+// numbers of every physical core are known too, so batch_scaling can measure
+// each class alone. ScalingWorkerCounts picks the worker counts batch_scaling
+// measures on that machine.
 
 #ifndef SENSOR_FUSION_APPS_REPORT_MACHINE_INFO_H_
 #define SENSOR_FUSION_APPS_REPORT_MACHINE_INFO_H_
@@ -16,6 +18,7 @@
 #include <set>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #if defined(__APPLE__)
@@ -54,6 +57,10 @@ struct CoreClass {
   // turbo, not what all cores reach together. nullopt where the system does
   // not say: Apple silicon and Windows.
   std::optional<double> max_mhz;
+  // The logical CPU numbers of each physical core, ascending, as the
+  // operating system numbers them for affinity. Empty where they are unknown:
+  // macOS, and Windows machines with more than 64 logical CPUs.
+  std::vector<std::vector<int>> cores;
 };
 
 struct MachineInfo {
@@ -160,13 +167,13 @@ inline void Detect(MachineInfo& info) {
       break;
     }
     info.core_classes.push_back(
-        {ClassKind(i, levels), physical, logical, std::nullopt});
+        {ClassKind(i, levels), physical, logical, std::nullopt, {}});
   }
   if (info.core_classes.empty()) {
     const auto physical = SysctlInt("hw.physicalcpu");
     if (physical.has_value() && *physical > 0) {
       CoreClass group{"uniform", static_cast<std::size_t>(*physical),
-                      info.logical_cpus, std::nullopt};
+                      info.logical_cpus, std::nullopt, {}};
       // Intel Macs report their rated maximum in Hz; Apple silicon does not.
       if (const auto hertz = SysctlInt("hw.cpufrequency_max");
           hertz.has_value() && *hertz > 0) {
@@ -313,9 +320,10 @@ inline void Detect(MachineInfo& info) {
     }
   }
 
-  // Physical core = (package, core_id). Count logical CPUs per core.
+  // Physical core = (package, core_id). Collect the logical CPUs of each core;
+  // online is ascending, so each list is too.
   using CoreKey = std::tuple<long long, long long, long long>;  // rank, package, core
-  std::map<CoreKey, std::size_t> cores;
+  std::map<CoreKey, std::vector<int>> cores;
   std::map<long long, long long> max_khz;  // rank -> highest cpuinfo_max_freq
   for (const int cpu : online) {
     const std::string topology = root + "cpu" + std::to_string(cpu) + "/topology/";
@@ -329,16 +337,17 @@ inline void Detect(MachineInfo& info) {
     if (!package.has_value() || !core.has_value() || !rank.contains(cpu)) {
       return;  // Unknown topology: leave core_classes empty.
     }
-    ++cores[{rank[cpu], *package, *core}];
+    cores[{rank[cpu], *package, *core}].push_back(cpu);
   }
 
   std::map<long long, CoreClass, std::greater<>> classes;
   bool smt = false;
-  for (const auto& [key, logical] : cores) {
+  for (const auto& [key, cpus] : cores) {
     CoreClass& group = classes[std::get<0>(key)];
     ++group.physical;
-    group.logical += logical;
-    smt = smt || logical > 1;
+    group.logical += cpus.size();
+    group.cores.push_back(cpus);
+    smt = smt || cpus.size() > 1;
   }
   std::size_t index = 0;
   for (auto& [rank_value, group] : classes) {
@@ -400,6 +409,8 @@ inline void Detect(MachineInfo& info) {
   std::map<int, CoreClass, std::greater<>> classes;
   std::size_t logical_total = 0;
   bool smt = false;
+  // CPU numbers are only known for processor group 0, the first 64 CPUs.
+  bool numbered = true;
   for (std::size_t offset = 0; offset < size;) {
     const auto* const entry =
         reinterpret_cast<const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*>(
@@ -414,9 +425,21 @@ inline void Detect(MachineInfo& info) {
         logical += static_cast<std::size_t>(
             std::popcount(static_cast<std::uint64_t>(core.GroupMask[group].Mask)));
       }
+      std::vector<int> cpus;
+      if (core.GroupCount == 1 && core.GroupMask[0].Group == 0) {
+        const auto mask = static_cast<std::uint64_t>(core.GroupMask[0].Mask);
+        for (int cpu = 0; cpu < 64; ++cpu) {
+          if ((mask >> static_cast<unsigned>(cpu)) & 1U) {
+            cpus.push_back(cpu);
+          }
+        }
+      } else {
+        numbered = false;
+      }
       CoreClass& group = classes[core.EfficiencyClass];
       ++group.physical;
       group.logical += logical;
+      group.cores.push_back(std::move(cpus));
       logical_total += logical;
       smt = smt || (core.Flags & LTP_PC_SMT) != 0;
     }
@@ -430,6 +453,9 @@ inline void Detect(MachineInfo& info) {
   std::size_t index = 0;
   for (auto& [efficiency_class, group] : classes) {
     group.kind = ClassKind(index++, classes.size());
+    if (!numbered) {
+      group.cores.clear();
+    }
     info.core_classes.push_back(group);
   }
   info.smt = smt;
