@@ -62,7 +62,7 @@ constexpr bench::Plan kStepPlan{.warmup = 3, .repeats = 31, .calls = 1000};
 constexpr bench::Plan kMatrixPlan{.warmup = 3, .repeats = 31, .calls = 10000};
 
 std::string CompilerText() {
-#if defined(__clang__)
+#ifdef __clang__
   return std::string("clang ") + __clang_version__;
 #elif defined(__GNUC__)
   return std::string("gcc ") + __VERSION__;
@@ -74,7 +74,7 @@ std::string CompilerText() {
 }
 
 bool Optimized() {
-#if defined(__OPTIMIZE__)
+#ifdef __OPTIMIZE__
   return true;
 #elif defined(_MSC_VER) && defined(NDEBUG)
   return true;
