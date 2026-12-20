@@ -49,29 +49,47 @@ inline constexpr int          kMaxGgaFixQuality   = 8;
 inline constexpr double       kSecondsPerDay      = 86400.0;
 inline constexpr double       kHalfDaySeconds     = 43200.0;
 
+inline bool IsAsciiDigits(std::string_view field) {
+  if (field.empty()) {
+    return false;
+  }
+  for (const char c : field) {
+    if (c < '0' || c > '9') {
+      return false;
+    }
+  }
+  return true;
+}
+
 // This function parses an unsigned integer made solely of ASCII digits. Rejects empty
 // strings, signs, whitespace, decimal points and overflow.
 inline std::optional<int> ParseDigitsInt(std::string_view field) {
-  if (field.empty())
-  {
+  if (!IsAsciiDigits(field)) {
     return std::nullopt;
-  }
-  for (const char c : field)
-  {
-    if (c < '0' || c > '9')
-    {
-      return std::nullopt;
-    }
   }
   int value = 0;
   const char* const begin = field.data();
   const char* const end = begin + field.size();
   const auto [ptr, ec] = std::from_chars(begin, end, value);
-  if (ec != std::errc{} || ptr != end)
-  {
+  if (ec != std::errc{} || ptr != end) {
     return std::nullopt;
   }
   return value;
+}
+
+// Parses a non-negative plain decimal number ("digits" or "digits.digits").
+// Rejects signs (including "-0.0"), exponents ("1e2"), leading/trailing dots
+// (".9", "1."), whitespace, "nan", "inf" and out-of-range values.
+inline std::optional<double> ParseUnsignedDecimal(std::string_view field) {
+  const std::size_t dot = field.find('.');
+  if (!IsAsciiDigits(field.substr(0, dot))) {
+    return std::nullopt;
+  }
+  if (dot != std::string_view::npos &&
+      !IsAsciiDigits(field.substr(dot + 1))) {
+    return std::nullopt;
+  }
+  return ParseDouble(field);
 }
 
 // This function parses decimal fraction digits after '.'
@@ -235,7 +253,7 @@ inline std::optional<GgaSentence> ParseGga(const NmeaFields& fields) {
   const auto lon_deg = internal::ParseNmeaLongitude(fields.field(4), fields.field(5));
   const auto fix_quality = internal::ParseDigitsInt(fields.field(6));
   const auto satellites = internal::ParseDigitsInt(fields.field(7));
-  const auto hdop = internal::ParseDouble(fields.field(8));
+  const auto hdop = internal::ParseUnsignedDecimal(fields.field(8));
 
   if (!utc_seconds.has_value() || !lat_deg.has_value() ||
       !lon_deg.has_value() || !fix_quality.has_value() ||
@@ -243,10 +261,6 @@ inline std::optional<GgaSentence> ParseGga(const NmeaFields& fields) {
     return std::nullopt;
   }
   if (*fix_quality == 0 || *fix_quality > internal::kMaxGgaFixQuality)
-  {
-    return std::nullopt;
-  }
-  if (*hdop < 0.0)
   {
     return std::nullopt;
   }
@@ -289,15 +303,15 @@ inline std::optional<RmcSentence> ParseRmc(const NmeaFields& fields) {
   const auto utc_seconds = internal::ParseNmeaUtcTime(fields.field(1));
   const auto lat_deg = internal::ParseNmeaLatitude(fields.field(3), fields.field(4));
   const auto lon_deg = internal::ParseNmeaLongitude(fields.field(5), fields.field(6));
-  const auto speed_knots = internal::ParseDouble(fields.field(7));
-  const auto course_deg = internal::ParseDouble(fields.field(8));
+  const auto speed_knots = internal::ParseUnsignedDecimal(fields.field(7));
+  const auto course_deg = internal::ParseUnsignedDecimal(fields.field(8));
 
   if (!utc_seconds.has_value() || !lat_deg.has_value() ||
       !lon_deg.has_value() || !speed_knots.has_value() ||
       !course_deg.has_value()) {
     return std::nullopt;
   }
-  if (*speed_knots < 0.0 || *course_deg < 0.0 || *course_deg > 360.0)
+  if (*course_deg > 360.0)
   {
     return std::nullopt;
   }
