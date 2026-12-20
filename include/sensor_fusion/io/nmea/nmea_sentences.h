@@ -1,6 +1,7 @@
 #ifndef SENSOR_FUSION_IO_NMEA_NMEA_SENTENCES_H_
 #define SENSOR_FUSION_IO_NMEA_NMEA_SENTENCES_H_
 
+#include <algorithm>
 #include <charconv>
 #include <cmath>
 #include <cstddef>
@@ -50,15 +51,8 @@ inline constexpr double       kSecondsPerDay      = 86400.0;
 inline constexpr double       kHalfDaySeconds     = 43200.0;
 
 inline bool IsAsciiDigits(std::string_view field) {
-  if (field.empty()) {
-    return false;
-  }
-  for (const char c : field) {
-    if (c < '0' || c > '9') {
-      return false;
-    }
-  }
-  return true;
+  return !field.empty() &&
+         std::ranges::all_of(field, [](char c) { return c >= '0' && c <= '9'; });
 }
 
 // This function parses an unsigned integer made solely of ASCII digits. Rejects empty
@@ -428,7 +422,7 @@ class NmeaGnssProjector {
 
  private:
   bool has_origin_ = false;
-  LocalProjection projection_ = {};
+  LocalProjection projection_;
   double first_utc_seconds_ = 0.0;
   double last_utc_seconds_ = 0.0;
   double day_offset_seconds_ = 0.0;

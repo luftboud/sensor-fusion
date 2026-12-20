@@ -13,7 +13,6 @@
 #include <array>
 #include <cmath>
 #include <cerrno>
-#include <charconv>
 #include <cstddef>
 #include <cstdio>
 #include <exception>
@@ -23,10 +22,10 @@
 #include <span>
 #include <string>
 #include <string_view>
-#include <system_error>
 #include <utility>
 #include <vector>
 
+#include "../trajectory_csv.h"
 #include "sensor_fusion/ekf/ekf.h"
 #include "sensor_fusion/ekf/metrics.h"
 #include "sensor_fusion/ekf/scenario.h"
@@ -44,8 +43,6 @@ constexpr int kExitDataError = 1;
 constexpr int kExitUsage = 2;
 
 constexpr std::string_view kProgram = "kitti_run";
-constexpr std::string_view kEstimatesHeader =
-    "t,east,north,yaw,v,std_east,std_north,updated";
 constexpr std::string_view kFullName = "kitti_estimates.csv";
 constexpr std::string_view kOutageName = "kitti_estimates_outage.csv";
 constexpr std::string_view kMetricsName = "kitti_metrics.json";
@@ -206,34 +203,6 @@ std::optional<Options> ParseArguments(std::span<char* const> args) {
     return std::nullopt;
   }
   return options;
-}
-
-// The shortest text that reads back as the same double, as std::to_chars
-// gives it. The same value always gives the same text.
-void AppendNumber(double value, std::string& line) {
-  std::array<char, 32> buffer = {};
-  const std::to_chars_result result =
-      std::to_chars(buffer.data(), buffer.data() + buffer.size(), value);
-  // 32 characters hold every double; ec is set only if they did not.
-  if (result.ec == std::errc()) {
-    line.append(buffer.data(), result.ptr);
-  }
-}
-
-std::string EstimatesCsv(const std::vector<EkfEstimate>& estimates) {
-  std::string text(kEstimatesHeader);
-  text += '\n';
-  for (const EkfEstimate& estimate : estimates) {
-    for (const double value :
-         {estimate.t, estimate.state.east, estimate.state.north,
-          estimate.state.yaw, estimate.state.v, estimate.std_east,
-          estimate.std_north}) {
-      AppendNumber(value, text);
-      text += ',';
-    }
-    text += estimate.updated ? "1\n" : "0\n";
-  }
-  return text;
 }
 
 // Creates path and its missing parents, like mkdir -p. Returns false when a
