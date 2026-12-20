@@ -24,7 +24,12 @@ inline constexpr double kCriterion2MinReduction = 0.3;
 // the correction is at least this many times the error with it.
 inline constexpr double kCriterion3MinRatio = 3.0;
 
-// Criterion 5: T1 / (workers * T_workers) at every measured worker count.
+// Criterion 5: at every measured worker count, the speedup T1 / T_workers is
+// at least this fraction of the hardware ceiling for that count: the sum of the
+// fastest CPUs, each measured alone, per core class and with SMT (see
+// docs/batch-scaling.md). Where the ceiling cannot be measured, the raw
+// efficiency T1 / (workers * T_workers) meeting it is enough, since the
+// ceiling is never above the worker count.
 inline constexpr double kCriterion5MinEfficiency = 0.7;
 
 // Criterion 6: nmea_tests runs at least this fraction of the lines, and at
