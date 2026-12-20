@@ -38,29 +38,42 @@ class LocalProjection
  public:
   LocalProjection() = default;
 
+  static LocalProjection FromRadians(double origin_lat_rad,
+                                     double origin_lon_rad) {
+    LocalProjection projection;
+    projection.origin_lat_rad_ = origin_lat_rad;
+    projection.origin_lon_rad_ = origin_lon_rad;
+    projection.east_scale_ = kEarthRadiusM * std::cos(origin_lat_rad);
+    return projection;
+  }
+
   static LocalProjection FromDegrees(double origin_lat_deg,
                                      double origin_lon_deg) {
-    LocalProjection projection;
-    projection.origin_lat_deg_ = origin_lat_deg;
-    projection.origin_lon_deg_ = origin_lon_deg;
-    projection.origin_lat_rad_ = internal::Radians(origin_lat_deg);
-    projection.origin_lon_rad_ = internal::Radians(origin_lon_deg);
-    projection.east_scale_     = kEarthRadiusM * std::cos(projection.origin_lat_rad_);
-    return projection;
+    return FromRadians(internal::Radians(origin_lat_deg),
+                       internal::Radians(origin_lon_deg));
+  }
+
+  // Projects coordinates already converted to radians. Callers that pre-round
+  // degree arrays (like KittiScenario()) use this so a compiler cannot fuse
+  // Radians() with the subtraction and drift from numpy.
+  [[nodiscard]] LocalCoordinates ProjectRadians(double lat_rad,
+                                                double lon_rad) const {
+    const double east = (lon_rad == origin_lon_rad_)
+                            ? 0.0
+                            : east_scale_ * (lon_rad - origin_lon_rad_);
+    const double north = (lat_rad == origin_lat_rad_)
+                             ? 0.0
+                             : kEarthRadiusM * (lat_rad - origin_lat_rad_);
+    return {.east = east, .north = north};
   }
 
   [[nodiscard]] LocalCoordinates Project(double lat_deg,
                                          double lon_deg) const {
-    const double lat_rad = internal::Radians(lat_deg);
-    const double lon_rad = internal::Radians(lon_deg);
-    const double east = (lon_deg == origin_lon_deg_) ? 0.0 : east_scale_ * (lon_rad - origin_lon_rad_);
-    const double north = (lat_deg == origin_lat_deg_) ? 0.0 : kEarthRadiusM * (lat_rad - origin_lat_rad_);
-    return {.east = east, .north = north};
+    return ProjectRadians(internal::Radians(lat_deg),
+                          internal::Radians(lon_deg));
   }
 
  private:
-  double origin_lat_deg_ = 0.0;
-  double origin_lon_deg_ = 0.0;
   double origin_lat_rad_ = 0.0;
   double origin_lon_rad_ = 0.0;
   double east_scale_ = 0.0;

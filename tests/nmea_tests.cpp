@@ -540,7 +540,7 @@ void TestParseGgaRejectsQualityZeroAndCorruptFields() {
     const std::string body = "GPGGA,123519,4807.038,N,01131.000,E,1," + std::string(bad_sats) + ",0.9,545.4,M,46.9,M,,";
     CHECK(!ParseGga(body).has_value());
   }
-  for (const std::string_view bad_hdop : {"", "-0.1", "+0.9", "nan", "inf", "0.9x", " 0.9"}) {
+  for (const std::string_view bad_hdop : {"", "-0.0", "-0.1", "+0.9", ".9", "1.", "1e2", "1.2.3", "nan", "inf", "0.9x", " 0.9"}) {
     const std::string body = "GPGGA,123519,4807.038,N,01131.000,E,1,08," + std::string(bad_hdop) + ",545.4,M,46.9,M,,";
     CHECK(!ParseGga(body).has_value());
   }
@@ -592,11 +592,11 @@ void TestParseRmcRejectsStatusVAndCorruptFields() {
   CHECK(!ParseRmc("GPRMC,123519,A,4807.038,N,18500.000,E,022.4,084.4,230394,003.1,W").has_value());
 
   // Corrupted speed or course.
-  for (const std::string_view bad_speed : {"", "-1.0", "+5.0", "nan", "inf", "abc"}) {
+  for (const std::string_view bad_speed : {"", "-0.0", "-1.0", "+5.0", ".9", "1.", "1e2", "1.2.3", "nan", "inf", "abc"}) {
     const std::string body = "GPRMC,123519,A,4807.038,N,01131.000,E," + std::string(bad_speed) + ",084.4,230394,003.1,W";
     CHECK(!ParseRmc(body).has_value());
   }
-  for (const std::string_view bad_course : {"", "-0.1", "360.1", "+84.4", "nan", "inf", "abc"}) {
+  for (const std::string_view bad_course : {"", "-0.0", "-0.1", "360.1", "+84.4", ".9", "1.", "1e2", "1.2.3", "nan", "inf", "abc"}) {
     const std::string body = "GPRMC,123519,A,4807.038,N,01131.000,E,022.4," + std::string(bad_course) + ",230394,003.1,W";
     CHECK(!ParseRmc(body).has_value());
   }

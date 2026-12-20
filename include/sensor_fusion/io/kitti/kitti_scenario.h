@@ -104,23 +104,23 @@ inline Scenario KittiScenario(const KittiReadResult& drive) {
   }
   const std::vector<double> unwrapped = internal::Unwrap(yaws);
 
-  const double lat0 = lats[0];
-  const double lon0 = lons[0];
   // ref_ekf.py: EARTH_RADIUS_M * np.cos(lat[0]) * (lon - lon[0]).
-  const double east_scale = kEarthRadiusM * std::cos(lat0);
+  const LocalProjection projection =
+      LocalProjection::FromRadians(lats[0], lons[0]);
 
   scenario.imu.reserve(count);
   scenario.reference.reserve(count);
   for (std::size_t i = 0; i < count; ++i) {
     const OxtsRecord& record = drive.records[i];
     const double t = drive.samples[i].t;
+    const LocalCoordinates local = projection.ProjectRadians(lats[i], lons[i]);
     scenario.imu.push_back(ToPlanarImu(t, record));
     scenario.reference.push_back({
         .t = t,
         .state =
             {
-                .east = east_scale * (lons[i] - lon0),
-                .north = kEarthRadiusM * (lats[i] - lat0),
+                .east = local.east,
+                .north = local.north,
                 .yaw = unwrapped[i],
                 .v = record.vf,
             },
