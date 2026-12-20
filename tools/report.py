@@ -171,7 +171,15 @@ def python_module_version(python, module):
         [python, "-c", f"import {module}; print({module}.__version__)"])
 
 
-def environment(build_dir, python):
+def cpu_text(scaling):
+    """The CPU model as batch_scaling detected it, which is the machine its
+    timings come from."""
+    if not scaling_valid(scaling):
+        return "unknown (batch_scaling did not run)"
+    return scaling["machine"].get("cpu_model") or "unknown (not reported by the system)"
+
+
+def environment(build_dir, python, scaling):
     cache = cmake_cache(build_dir)
     compiler = cache.get("CMAKE_CXX_COMPILER", "")
     compiler_version = None
@@ -186,6 +194,7 @@ def environment(build_dir, python):
         "branch": command_output(["git", "rev-parse", "--abbrev-ref", "HEAD"]) or "unknown",
         "date": datetime.date.today().isoformat(),
         "platform": f"{platform.system()} {platform.release()} {platform.machine()}",
+        "cpu": cpu_text(scaling),
         "cpu_cores": str(os.cpu_count()),
         "compiler": compiler_version or compiler or "unknown",
         "build_type": cache.get("CMAKE_BUILD_TYPE") or "(none)",
@@ -729,8 +738,11 @@ class RichUI:
         facts.add_column()
         pairs = [("commit", env["commit"]), ("branch", env["branch"]),
                  ("compiler", env["compiler"]), ("build", env["build_type"]),
-                 ("platform", env["platform"]), ("cores", env["cpu_cores"]),
+                 ("platform", env["platform"]), ("cpu", env["cpu"]),
+                 ("cores", env["cpu_cores"]),
                  ("python", env["python"]), ("filterpy", env["filterpy"])]
+        if len(pairs) % 2:
+            pairs.append(("", ""))
         for left, right in zip(pairs[0::2], pairs[1::2]):
             facts.add_row(*left, *right)
         self.out.print()
@@ -1126,7 +1138,7 @@ def main():
     targets = read_targets()
     criteria = evaluate(targets, accuracy, compare, tests, coverage,
                         coverage_reason, figure, scaling)
-    env = environment(build_dir, args.python)
+    env = environment(build_dir, args.python, scaling)
     failed_steps = [s.name for s in steps if s.status == "failed"]
 
     docs = None
