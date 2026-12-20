@@ -366,7 +366,8 @@ class NmeaGnssProjector {
 
     if (!has_origin_)
     {
-      projection_ = LocalProjection::FromDegrees(latitude_deg, longitude_deg);
+      projection_ = LocalProjection::FromDegrees(
+          {.lat = latitude_deg, .lon = longitude_deg});
       first_utc_seconds_ = utc_seconds;
       last_utc_seconds_ = utc_seconds;
       day_offset_seconds_ = 0.0;
@@ -381,7 +382,8 @@ class NmeaGnssProjector {
     last_utc_seconds_ = utc_seconds;
 
     const double t = (utc_seconds + day_offset_seconds_) - first_utc_seconds_;
-    const LocalCoordinates local = projection_.Project(latitude_deg, longitude_deg);
+    const LocalCoordinates local =
+        projection_.Project({.lat = latitude_deg, .lon = longitude_deg});
     return GnssFix{.t = t, .east = local.east, .north = local.north};
   }
 

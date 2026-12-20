@@ -21,6 +21,20 @@ inline double Radians(double degrees)
 
 }  // namespace internal
 
+// Geodetic position in radians (latitude, longitude).
+struct GeodeticRadians
+{
+  double lat = 0.0;
+  double lon = 0.0;
+};
+
+// Geodetic position in degrees (latitude, longitude).
+struct GeodeticDegrees
+{
+  double lat = 0.0;
+  double lon = 0.0;
+};
+
 // Local flat-earth position in metres, east and north of an origin.
 struct LocalCoordinates
 {
@@ -38,39 +52,35 @@ class LocalProjection
  public:
   LocalProjection() = default;
 
-  static LocalProjection FromRadians(double origin_lat_rad,
-                                     double origin_lon_rad) {
+  static LocalProjection FromRadians(GeodeticRadians origin) {
     LocalProjection projection;
-    projection.origin_lat_rad_ = origin_lat_rad;
-    projection.origin_lon_rad_ = origin_lon_rad;
-    projection.east_scale_ = kEarthRadiusM * std::cos(origin_lat_rad);
+    projection.origin_lat_rad_ = origin.lat;
+    projection.origin_lon_rad_ = origin.lon;
+    projection.east_scale_ = kEarthRadiusM * std::cos(origin.lat);
     return projection;
   }
 
-  static LocalProjection FromDegrees(double origin_lat_deg,
-                                     double origin_lon_deg) {
-    return FromRadians(internal::Radians(origin_lat_deg),
-                       internal::Radians(origin_lon_deg));
+  static LocalProjection FromDegrees(GeodeticDegrees origin) {
+    return FromRadians({.lat = internal::Radians(origin.lat),
+                        .lon = internal::Radians(origin.lon)});
   }
 
   // Projects coordinates already converted to radians. Callers that pre-round
   // degree arrays (like KittiScenario()) use this so a compiler cannot fuse
   // Radians() with the subtraction and drift from numpy.
-  [[nodiscard]] LocalCoordinates ProjectRadians(double lat_rad,
-                                                double lon_rad) const {
-    const double east = (lon_rad == origin_lon_rad_)
+  [[nodiscard]] LocalCoordinates ProjectRadians(GeodeticRadians point) const {
+    const double east = (point.lon == origin_lon_rad_)
                             ? 0.0
-                            : east_scale_ * (lon_rad - origin_lon_rad_);
-    const double north = (lat_rad == origin_lat_rad_)
+                            : east_scale_ * (point.lon - origin_lon_rad_);
+    const double north = (point.lat == origin_lat_rad_)
                              ? 0.0
-                             : kEarthRadiusM * (lat_rad - origin_lat_rad_);
+                             : kEarthRadiusM * (point.lat - origin_lat_rad_);
     return {.east = east, .north = north};
   }
 
-  [[nodiscard]] LocalCoordinates Project(double lat_deg,
-                                         double lon_deg) const {
-    return ProjectRadians(internal::Radians(lat_deg),
-                          internal::Radians(lon_deg));
+  [[nodiscard]] LocalCoordinates Project(GeodeticDegrees point) const {
+    return ProjectRadians({.lat = internal::Radians(point.lat),
+                           .lon = internal::Radians(point.lon)});
   }
 
  private:
