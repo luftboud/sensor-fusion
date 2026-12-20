@@ -8,7 +8,7 @@ Success criteria of [docs/project.md](../project.md), measured by `tools/report.
 
 | Key | Value |
 | --- | --- |
-| commit | 25cbf12 (uncommitted changes) |
+| commit | 7edc755 (uncommitted changes) |
 | branch | cossack223/feat/ref-ekf-bias-states |
 | date | 2026-12-20 |
 | platform | Linux 6.8.0-149-generic x86_64 |
@@ -28,22 +28,41 @@ Success criteria of [docs/project.md](../project.md), measured by `tools/report.
 | 3 | >= 3x at reacquisition | median 7.23x, min 3.59x, max 22.26x, 20/20 seeds | met | accuracy.json | synthetic drive, known start, every seed must meet the target |
 | 4 | 3 optimizations; no hot-path alloc | n/a | **not measured** | - | benchmarks are not implemented yet |
 | 5 | >= 70% scaling; vs Eigen | n/a | **not measured** | - | batched run is not implemented yet |
-| 6 | NMEA rejects corrupt; tests pass; >= 95% lines and branches | n/a | **not run** | ctest.xml | ctest did not run |
+| 6 | NMEA rejects corrupt; tests pass; >= 95% lines and branches | nmea_tests passed; 13/13 tests pass | **partial** | ctest.xml | coverage not measured: not found: llvm-profdata, llvm-cov |
 | 7 | docs, CLI, 3-trajectory figure, report | 2/3 parts | **partial** | files | missing: CLI apps/cli/main.cpp; performance tables wait for criteria 4-5 |
 
 Details: [accuracy.md](accuracy.md) (synthetic drive, criteria 2 and 3) and [kitti.md](kitti.md) (KITTI drive, criterion 1 and information metrics).
 
 ## Tests
 
-ctest did not run.
+| Test | Result |
+| --- | --- |
+| accuracy_tests | passed |
+| alloc_tests | passed |
+| ekf_consistency_tests | passed |
+| ekf_tests | passed |
+| gnss_csv_tests | passed |
+| imu_tests | passed |
+| kitti_run_tests | passed |
+| kitti_scenario_tests | passed |
+| matrix_tests | passed |
+| metrics_tests | passed |
+| nmea_tests | passed |
+| scenario_tests | passed |
+| synthetic_drive_tests | passed |
 
 ## Steps
 
 | Step | Status | Exit | Seconds | Command |
 | --- | --- | --- | --- | --- |
-| build | not run |  | 0.0 | --skip-build |
-| ctest | not run |  | 0.0 | --skip-build |
-| coverage | not run |  | 0.0 | --skip-build |
+| configure | ok | 0 | 0.0 | `cmake -S . -B build-gcc` |
+| build | ok | 0 | 2.9 | `cmake --build build-gcc --parallel` |
+| ctest | ok | 0 | 3.6 | `ctest --test-dir build-gcc --output-on-failure --output-junit report/ctest.xml` |
+| coverage configure | not run |  | 0.0 | not found: llvm-profdata, llvm-cov |
+| coverage build | not run |  | 0.0 | not found: llvm-profdata, llvm-cov |
+| coverage run | not run |  | 0.0 | not found: llvm-profdata, llvm-cov |
+| coverage merge | not run |  | 0.0 | not found: llvm-profdata, llvm-cov |
+| coverage export | not run |  | 0.0 | not found: llvm-profdata, llvm-cov |
 | accuracy | ok | 0 | 0.3 | `build-gcc/accuracy --out build-gcc/report/accuracy` |
 | ref_ekf | ok | 0 | 1.9 | `.venv/bin/python foreign_impl/ref_ekf.py data/kitti/2011_09_26/2011_09_26_drive_0009_sync/oxts --out build-gcc/report/kitti` |
 | kitti_run | ok | 0 | 0.0 | `build-gcc/kitti_run --oxts data/kitti/2011_09_26/2011_09_26_drive_0009_sync/oxts --gnss build-gcc/report/kitti/gnss_full.csv --gnss-outage build-gcc/report/kitti/gnss_outage.csv --out build-gcc/report/kitti` |

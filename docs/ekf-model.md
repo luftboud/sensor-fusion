@@ -205,7 +205,7 @@ std::vector<EkfEstimate> RunEkfDynamic(std::span<const PlanarImu> imu,
 
 `EkfConfig` holds the initial state and biases, the standard deviations listed above, and the noise densities. `DynamicEkfConfig` holds an `EkfConfig` as `filter`, and `state_size`, which must be 6 for this 2D model. Both functions return one `EkfEstimate` per IMU sample. Each estimate has `t`, `state`, `std_east`, `std_north`, `updated`, `accel_bias`, and `gyro_bias`.
 
-With both bias deviations and both random walks set to zero, the biases stay at their initial values and the filter is the earlier four-state model. `kitti_run` uses this to match `ref_ekf.py`, see [the KITTI scenario](kitti-scenario.md#running-the-comparison).
+With both bias deviations and both random walks set to zero, the biases stay at their initial values and the filter is the earlier four-state model. `kitti_run` and `ref_ekf.py` both run the six-state model; see [the KITTI scenario](kitti-scenario.md#running-the-comparison).
 
 Both series must contain finite values and have strictly increasing times. Empty GNSS gives an IMU-only trajectory. Both functions throw `std::invalid_argument` for invalid inputs or configuration. They throw `std::overflow_error`, or `std::runtime_error`, if the state or covariance overflows at working precision.
 
