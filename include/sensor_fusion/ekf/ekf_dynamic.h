@@ -28,14 +28,14 @@ struct DynamicMatrixPolicy {
   using Square = Matrix<double, 0, 0>;
   using Tall = Matrix<double, 0, 0>;
 
-  static Square MakeSquare(std::size_t n) { return Square(n, n); }
-  static Tall MakeTall(std::size_t n) { return Tall(n, kPlanarNoiseInputs); }
-  static Matrix<double, 0, 0> MakeScalar() { return Matrix<double, 0, 0>(1, 1); }
+  static Square MakeSquare(std::size_t n) { return {n, n}; }
+  static Tall MakeTall(std::size_t n) { return {n, kPlanarNoiseInputs}; }
+  static Matrix<double, 0, 0> MakeScalar() { return {1, 1}; }
   static Matrix<double, 0, 0> MakeRow(std::size_t n) {
-    return Matrix<double, 0, 0>(1, n);
+    return {1, n};
   }
   static Matrix<double, 0, 0> MakeColumn(std::size_t n) {
-    return Matrix<double, 0, 0>(n, 1);
+    return {n, 1};
   }
   static Square Identity(std::size_t n) { return identity<double>(n); }
 };
