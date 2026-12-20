@@ -383,6 +383,90 @@ def criterion_from_accuracy(identifier, accuracy, targets, constant, shown,
                      "synthetic drive, known start, every seed must meet the target")
 
 
+def scaling_valid(scaling):
+    return (scaling is not None and scaling.get("producer") == "batch_scaling"
+            and scaling.get("schema") == 2)
+
+
+def run_at(scaling, workers):
+    """The measured run with this worker count, or None."""
+    return next((run for run in scaling["runs"] if run["workers"] == workers), None)
+
+
+def machine_text(machine):
+    """Describes the CPU from the machine object of batch_scaling.json."""
+    logical = machine["logical_cpus"]
+    classes = machine["core_classes"]
+    model = machine.get("cpu_model")
+    head = f"{model} ({machine['os']} {machine['arch']})" if model else \
+        f"{machine['os']} {machine['arch']}"
+    if not classes:
+        text = f"{logical} logical CPUs, core types unknown"
+    elif len(classes) == 1:
+        physical = classes[0]["physical"]
+        text = f"{physical} physical cores, {logical} logical CPUs"
+    else:
+        text = " + ".join(
+            f"{group['physical']} {group['kind']}"
+            + (f" ({group['logical']} logical)"
+               if group["logical"] != group["physical"] else "")
+            for group in classes) + f" cores ({logical} logical CPUs)"
+    if machine.get("smt") is True:
+        text += ", SMT"
+    elif machine.get("smt") is False:
+        text += ", no SMT"
+    if machine["usable_cpus"] != logical:
+        text += f"; {machine['usable_cpus']} of them usable by this process"
+    return f"{head}: {text}"
+
+
+def core_limit_text(scaling):
+    """Says where workers stop having a fast physical core each, with the
+    efficiency measured there."""
+    classes = scaling["machine"]["core_classes"]
+    usable = scaling["machine"]["usable_cpus"]
+    if not classes:
+        return ""
+    fastest = classes[0]["physical"]
+    if fastest >= usable:
+        return ""
+    if len(classes) > 1:
+        where = (f"more than {fastest} workers also run on "
+                 + " and ".join(group["kind"] for group in classes[1:]) + " cores"
+                 + (" or share physical cores (SMT)"
+                    if scaling["machine"].get("smt") else ""))
+    else:
+        where = f"more than {fastest} workers share physical cores (SMT)"
+    run = run_at(scaling, fastest)
+    if run is not None:
+        where += f"; efficiency at {fastest} workers was {percent(run['efficiency'])}"
+    return where
+
+
+def load_text(scaling):
+    """One sentence on the background load sampled by batch_scaling."""
+    load = scaling.get("load") or {}
+    before = load.get("before_busy_cpus")
+    after = load.get("after_busy_cpus")
+    if before is None and after is None:
+        return "CPU load could not be sampled."
+    def shown(value):
+        return "n/a" if value is None else f"{value:.1f}"
+
+    text = (f"Other processes kept {shown(before)} of "
+            f"{scaling['machine']['logical_cpus']} CPUs busy before the runs "
+            f"and {shown(after)} after, ")
+    limit = f"{load.get('limit_busy_cpus'):g}"
+    if load.get("warning"):
+        return text + f"at or above the {limit} limit, so results at high worker counts may be low."
+    return text + f"below the {limit} limit."
+
+
+def sentence(text):
+    """text with a capital first letter and a final full stop."""
+    return text[:1].upper() + text[1:] + ("" if text.endswith(".") else ".")
+
+
 def criterion_5(scaling, targets):
     bound = targets.get("kCriterion5MinEfficiency")
     target = f">= {bound * 100:g}% scaling; vs Eigen" if bound is not None else "?"
@@ -393,25 +477,33 @@ def criterion_5(scaling, targets):
     if scaling is None:
         return Criterion("5", target, "n/a", NOT_RUN, source,
                          "batch_scaling did not run")
-    if scaling.get("producer") != "batch_scaling" or scaling.get("schema") != 2:
+    if not scaling_valid(scaling):
         return Criterion("5", target, "n/a", STALE, source,
                          "unknown producer or schema")
     runs = [run for run in scaling["runs"] if run["workers"] > 1]
     if not runs:
         return Criterion("5", target, "n/a", NOT_MEASURED, source,
-                         "only one hardware thread was reported")
+                         "only one usable CPU was reported")
     lowest = min(runs, key=lambda run: run["efficiency"])
     measured = f"min {percent(lowest['efficiency'])} at {lowest['workers']} workers"
+    parts = [machine_text(scaling["machine"])]
     if lowest["efficiency"] >= bound:
-        return Criterion("5", target, measured, PARTIAL, source,
-                         "all parallel measurements meet the scaling target; "
-                         "Eigen comparison pending")
-    note = (f"speedup at the lowest efficiency was {times(lowest['speedup'])} "
-            f"with {lowest['workers']} workers requested")
-    if lowest["busy_workers"] is not None:
-        note += f", averaging {lowest['busy_workers']:.2f} CPUs busy"
-    return Criterion("5", target, measured, NOT_MET, source,
-                     note + "; see the parallel scaling measurements")
+        status = PARTIAL
+        parts.insert(0, "all parallel measurements meet the scaling target")
+    else:
+        status = NOT_MET
+        lowest_text = (f"speedup at the lowest efficiency was {times(lowest['speedup'])} "
+                       f"with {lowest['workers']} workers")
+        if lowest["busy_workers"] is not None:
+            lowest_text += f", averaging {lowest['busy_workers']:.2f} CPUs busy"
+        parts.insert(0, lowest_text)
+        if limit := core_limit_text(scaling):
+            parts.append(limit)
+    load = load_text(scaling).rstrip(".")
+    parts.append(load[:1].lower() + load[1:])
+    parts.append("Eigen comparison pending")
+    return Criterion("5", target, measured, status, source, "; ".join(parts))
+
 
 def criterion_6(tests, coverage, coverage_reason, targets):
     bound = targets.get("kCriterion6MinCoverage")
@@ -479,8 +571,6 @@ def evaluate(targets, accuracy, compare, tests, coverage, coverage_reason, figur
         Criterion("4", "3 optimizations; no hot-path alloc",
                   "n/a", NOT_MEASURED, "-", "benchmarks are not implemented yet"),
         criterion_5(scaling, targets),
-        Criterion("5", " vs Eigen",
-                  "n/a", NOT_MEASURED, "-", "comparison with eigen is not implemented yet"),
         criterion_6(tests, coverage, coverage_reason, targets),
         criterion_7(figure),
     ]
@@ -677,8 +767,7 @@ GENERATED = ("<!-- Generated by tools/report.py. Do not edit by hand; "
 
 
 def scaling_md(scaling):
-    if (scaling is None or scaling.get("producer") != "batch_scaling"
-            or scaling.get("schema") != 2):
+    if not scaling_valid(scaling):
         return []
     rows = []
     for run in scaling["runs"]:
@@ -695,7 +784,9 @@ def scaling_md(scaling):
         "allocating and filling trajectories. Input generation is outside the timer.", "",
         md_table(("Workers", "Wall time, s", "Speedup", "Efficiency", "CPUs busy"), rows),
         "",
-        f"The system reported {scaling['available_workers']} hardware threads. "
+        f"Machine: {machine_text(scaling['machine'])}. "
+        + (f"{sentence(core_limit_text(scaling))} " if core_limit_text(scaling) else "")
+        + f"{load_text(scaling)} "
         "The scheduler chooses which CPUs execute the workers. "
         "CPUs busy is process CPU time divided by wall time for the median run. "
         "A value below the worker count indicates time spent waiting or off CPU. "
@@ -975,13 +1066,15 @@ def main():
         if run_step(steps, "batch_scaling",
                     [scaling_program, "--out", scaling_out]).ok:
             scaling = read_json(scaling_out / "batch_scaling.json")
+            if scaling_valid(scaling) and (scaling.get("load") or {}).get("warning"):
+                print(f"[report] warning: {load_text(scaling)}", file=sys.stderr)
     else:
         skip_step(steps, "batch_scaling", f"{scaling_program} is not built")
 
     # 5. Verdicts and output.
     targets = read_targets()
     criteria = evaluate(targets, accuracy, compare, tests, coverage,
-                        coverage_reason,  figure, scaling)
+                        coverage_reason, figure, scaling)
     env = environment(build_dir, args.python)
     failed_steps = [s.name for s in steps if s.status == "failed"]
 
