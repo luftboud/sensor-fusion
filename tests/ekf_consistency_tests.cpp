@@ -108,14 +108,18 @@ double Nees(const PlanarEkf& filter, const StateVector& error) {
 // when the truth is a draw from the prior, so the start error and the biases
 // are drawn from the deviations of EkfConfig. SyntheticConfig keeps one fixed
 // bias for every seed, which would not be such a draw.
-void TestNeesIsConsistent() {
+//
+// kNotOverconfident checks the upper bound only. It is for a filter that
+// allows for a bias random walk the synthetic IMU does not have.
+enum class NeesBounds : std::uint8_t { kBoth, kNotOverconfident };
+
+void TestNeesIsConsistent(const EkfConfig& prior, NeesBounds bounds) {
   constexpr std::size_t kSeeds = 200;
   constexpr std::uint32_t kPriorStream = 3;  // 1 and 2 are the sensors.
   // Before, at the end of and after the outage of 25 to 40 s.
   constexpr std::array<std::size_t, 4> kSteps{1000, 2400, 3900, 6000};
   std::array<double, kSteps.size()> sums = {};
 
-  const EkfConfig prior;
   for (std::size_t seed = 1; seed <= kSeeds; ++seed) {
     GaussianNoise draw(seed, kPriorStream);
     SyntheticConfig sensor;
@@ -160,7 +164,10 @@ void TestNeesIsConsistent() {
     std::cout << "NEES at " << static_cast<double>(kSteps[k]) / 100.0
               << " s: " << average << ", expected " << kStates << " +- "
               << margin << '\n';
-    CHECK(std::abs(average - kStates) < margin);
+    CHECK(average < kStates + margin);
+    if (bounds == NeesBounds::kBoth) {
+      CHECK(average > kStates - margin);
+    }
   }
 }
 
@@ -223,7 +230,21 @@ void TestBiasesAreObservable() {
 }  // namespace
 
 int main() {
-  TestNeesIsConsistent();
+  TestNeesIsConsistent({}, NeesBounds::kBoth);
+
+  // The start that accuracy.cpp declares: exact, and known to be exact.
+  EkfConfig known_start;
+  known_start.initial_position_std = 0.0;
+  known_start.initial_yaw_std = 0.0;
+  known_start.initial_speed_std = 0.0;
+  TestNeesIsConsistent(known_start, NeesBounds::kNotOverconfident);
+  // The biases are then known so well that the random walk shows in the
+  // covariance. Without it the model is the synthetic IMU, and both bounds
+  // have to hold.
+  known_start.accel_bias_walk = 0.0;
+  known_start.gyro_bias_walk = 0.0;
+  TestNeesIsConsistent(known_start, NeesBounds::kBoth);
+
   TestBiasesAreObservable();
   return failure_count == 0 ? 0 : 1;
 }
