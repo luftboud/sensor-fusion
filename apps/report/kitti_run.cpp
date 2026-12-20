@@ -70,7 +70,7 @@ constexpr std::string_view kUsage =
     "  --outage-length S  length of the outage window, default 15 s\n"
     "\n"
     "The filter flags default to PARAMS of ref_ekf.py, with both IMU biases\n"
-    "held at zero. The initial state is the first\n"
+    "starting at zero. The initial state is the first\n"
     "reference sample: east 0, north 0, the OXTS yaw and the forward speed.\n"
     "The outage window must match the one ref_ekf.py cut from the fixes:\n"
     "the outage file must hold every fix outside it and none inside.\n"
@@ -78,18 +78,13 @@ constexpr std::string_view kUsage =
     "kitti_metrics.json.\n"
     "Exit status: 0 done, 1 bad input data or write error, 2 bad arguments.\n";
 
-// The filter of foreign_impl/ref_ekf.py, which has no bias states yet. With
-// no bias deviation and no bias random walk the two bias states stay at zero
-// and the filter is the four-state model of ref_ekf.py. The defaults of
-// EkfConfig describe the IMU of the synthetic drive, not the one of KITTI.
+// The filter of foreign_impl/ref_ekf.py. The bias prior and random-walk
+// defaults come from EkfConfig; only the IMU white-noise densities differ
+// because the defaults of EkfConfig describe the synthetic drive, not KITTI.
 EkfConfig ReferenceConfig() {
   return {
-      .initial_accel_bias_std = 0.0,
-      .initial_gyro_bias_std = 0.0,
       .accel_noise_density = 0.3,
       .gyro_noise_density = 0.03,
-      .accel_bias_walk = 0.0,
-      .gyro_bias_walk = 0.0,
   };
 }
 
