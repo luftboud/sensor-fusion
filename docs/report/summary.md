@@ -8,44 +8,47 @@ Success criteria of [docs/project.md](../project.md), measured by `tools/report.
 
 | Key | Value |
 | --- | --- |
-| commit | 5d7de86 (uncommitted changes) |
-| branch | HEAD |
+| commit | 5e7dc2b (uncommitted changes) |
+| branch | dvlad/feat/parallel-ekf |
 | date | 2026-12-20 |
-| platform | Darwin 25.5.0 arm64 |
-| cpu_cores | 8 |
-| compiler | Apple clang version 17.0.0 (clang-1700.6.4.2) |
+| platform | Linux 7.0.0-44-generic x86_64 |
+| cpu | 13th Gen Intel(R) Core(TM) i9-13980HX |
+| cpu_cores | 32 |
+| compiler | c++ (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0 |
 | build_type | Release |
-| cmake | cmake version 4.3.1 |
-| python | 3.14.6 |
+| cmake | cmake version 3.28.3 |
+| python | 3.12.3 |
 | filterpy | 2.0.0 |
 
 ## Criteria
 
 | Criterion | Target | Measured | Status | Source | Note |
 | --- | --- | --- | --- | --- | --- |
-| 1 | max \|own-filterpy\| <= 1e-09 | max 6e-14 | met | filterpy_compare.json | KITTI drive, both runs, position, yaw, speed and std; filterpy 2.0.0 |
+| 1 | max \|own-filterpy\| <= 1e-09 | max 5.7e-14 | met | filterpy_compare.json | KITTI drive, both runs, position, yaw, speed and std; filterpy 2.0.0 |
 | 2 | >= 30% below raw GNSS | median 67.7%, min 56.0%, max 74.9%, 20/20 seeds | met | accuracy.json | synthetic drive, known start, every seed must meet the target |
 | 3 | >= 3x at reacquisition | median 7.23x, min 3.59x, max 22.26x, 20/20 seeds | met | accuracy.json | synthetic drive, known start, every seed must meet the target |
 | 4 | 3 optimizations; no hot-path alloc | n/a | **not measured** | - | benchmarks are not implemented yet |
-| 5 | >= 70% scaling; vs Eigen | min 62.0% at 8 workers | **not met** | batch_scaling.json | speedup at the lowest efficiency was 4.96x with 8 workers requested, averaging 6.49 CPUs busy; see the parallel scaling measurements |
-| 5 |  vs Eigen | n/a | **not measured** | - | comparison with eigen is not implemented yet |
-| 6 | NMEA rejects corrupt; tests pass; >= 95% lines and branches | nmea_tests passed; 14/14 tests pass; lines 94.1% (382/406); branches 89.6% (199/222) | **not met** | ctest.xml, nmea_coverage.json | llvm-cov of include/sensor_fusion/io/nmea/ under nmea_tests; below target: lines, branches |
+| 5 | >= 70% of the hardware ceiling; vs Eigen | min 79.4% of the ceiling at 32 workers | **partial** | batch_scaling.json | 16.02x of a 20.17x ceiling with 32 workers; raw efficiency min 50.1% at 32 workers; per core class alone: performance 1.00 per core (measured 0.97 on CPU 0) and +0.40 per SMT sibling, efficiency 0.56 per core; 30.36 CPUs busy with 32 workers; 13th Gen Intel(R) Core(TM) i9-13980HX (linux x86_64): 8 performance (16 logical, up to 5.6 GHz) + 16 efficiency (up to 4.0 GHz) cores (32 logical CPUs), SMT; other processes kept 0.24 of 32 CPUs busy before the runs and 0.24 after, below the 0.5 limit; Eigen comparison pending |
+| 6 | NMEA rejects corrupt; tests pass; >= 95% lines and branches | nmea_tests passed; 15/15 tests pass; lines 94.1% (382/406); branches 89.6% (199/222) | **not met** | ctest.xml, nmea_coverage.json | llvm-cov of include/sensor_fusion/io/nmea/ under nmea_tests; below target: lines, branches |
 | 7 | docs, CLI, 3-trajectory figure, report | 2/3 parts | **partial** | files | missing: CLI apps/cli/main.cpp; optimization and Eigen measurements pending |
 
 Details: [accuracy.md](accuracy.md) (synthetic drive, criteria 2 and 3) and [kitti.md](kitti.md) (KITTI drive, criterion 1 and information metrics).
 
 ## Parallel scaling
 
-Static EKF on 128 seeded demo drives with 6501 IMU steps each. Times are medians of 5 runs after warm-up. The timed section includes launching and joining workers and allocating and filling trajectories. Input generation is outside the timer.
+Static EKF on 512 seeded demo drives with 6501 IMU steps each. Times are medians of 9 runs after warm-up. The timed section includes launching and joining workers and allocating and filling trajectories. Input generation is outside the timer.
 
-| Workers | Wall time, s | Speedup | Efficiency | CPUs busy |
-| --- | --- | --- | --- | --- |
-| 1 | 0.6799 | 1.00x | 100.0% | 1.00 |
-| 2 | 0.3448 | 1.97x | 98.6% | 2.00 |
-| 4 | 0.1820 | 3.73x | 93.4% | 3.96 |
-| 8 | 0.1371 | 4.96x | 62.0% | 6.49 |
+| Workers | Wall time, s | Speedup | Efficiency | CPUs busy | Ceiling | Of ceiling |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | 2.2542 | 1.00x | 100.0% | 1.00 | 1.00x | 100.0% |
+| 2 | 1.1458 | 1.97x | 98.4% | 2.00 | 2.00x | 98.4% |
+| 4 | 0.6063 | 3.72x | 93.0% | 3.99 | 4.00x | 93.0% |
+| 8 | 0.3327 | 6.77x | 84.7% | 7.94 | 8.00x | 84.7% |
+| 16 | 0.2051 | 10.99x | 68.7% | 15.65 | 12.49x | 88.0% |
+| 24 | 0.1610 | 14.00x | 58.3% | 23.17 | 16.98x | 82.5% |
+| 32 | 0.1407 | 16.02x | 50.1% | 30.36 | 20.17x | 79.4% |
 
-The system reported 8 hardware threads. The scheduler chooses which CPUs execute the workers. CPUs busy is process CPU time divided by wall time for the median run. A value below the worker count indicates time spent waiting or off CPU. If workers stay busy as efficiency drops, each CPU-second produces less work than in the baseline. Core speeds and contention for shared resources can affect that throughput. These timings do not isolate those costs.
+Machine: 13th Gen Intel(R) Core(TM) i9-13980HX (linux x86_64): 8 performance (16 logical, up to 5.6 GHz) + 16 efficiency (up to 4.0 GHz) cores (32 logical CPUs), SMT. Ceiling: each core class was measured alone on 32 drives, performance 1.00 per core (measured 0.97 on CPU 0) and +0.40 per SMT sibling, efficiency 0.56 per core. The ceiling for N workers is the sum of the N fastest CPU rates, relative to one unrestricted worker; see [batch-scaling.md](../batch-scaling.md). Other processes kept 0.24 of 32 CPUs busy before the runs and 0.24 after, below the 0.5 limit. The scheduler chooses which CPUs execute the workers. CPUs busy is process CPU time divided by wall time for the median run. A value below the worker count indicates time spent waiting or off CPU. If workers stay busy as efficiency drops, each CPU-second produces less work than in the baseline. Core speeds and contention for shared resources can affect that throughput. These timings do not isolate those costs.
 
 ## Tests
 
@@ -60,6 +63,7 @@ The system reported 8 hardware threads. The scheduler chooses which CPUs execute
 | imu_tests | passed |
 | kitti_run_tests | passed |
 | kitti_scenario_tests | passed |
+| machine_info_tests | passed |
 | matrix_tests | passed |
 | metrics_tests | passed |
 | nmea_tests | passed |
@@ -70,17 +74,17 @@ The system reported 8 hardware threads. The scheduler chooses which CPUs execute
 
 | Step | Status | Exit | Seconds | Command |
 | --- | --- | --- | --- | --- |
-| configure | ok | 0 | 0.1 | `cmake -S . -B build-release` |
-| build | ok | 0 | 8.9 | `cmake --build build-release --parallel` |
-| ctest | ok | 0 | 8.5 | `ctest --test-dir build-release --output-on-failure --output-junit report/ctest.xml` |
-| coverage configure | ok | 0 | 0.6 | `cmake -S . -B build-release/coverage -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Debug '-DCMAKE_CXX_FLAGS=-fprofile-instr-generate -fcoverage-mapping'` |
-| coverage build | ok | 0 | 1.2 | `cmake --build build-release/coverage --target nmea_tests --parallel` |
-| coverage run | ok | 0 | 0.3 | `build-release/coverage/nmea_tests` |
-| coverage merge | ok | 0 | 0.0 | `xcrun llvm-profdata merge -sparse build-release/coverage/nmea_tests.profraw -o build-release/coverage/nmea_tests.profdata` |
-| coverage export | ok | 0 | 0.0 | `xcrun llvm-cov export -summary-only build-release/coverage/nmea_tests -instr-profile build-release/coverage/nmea_tests.profdata include/sensor_fusion/io/nmea/` |
+| configure | ok | 0 | 0.0 | `cmake -S . -B build-release` |
+| build | ok | 0 | 0.1 | `cmake --build build-release --parallel` |
+| ctest | ok | 0 | 2.9 | `ctest --test-dir build-release --output-on-failure --output-junit report/ctest.xml` |
+| coverage configure | ok | 0 | 0.0 | `cmake -S . -B build-release/coverage -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Debug '-DCMAKE_CXX_FLAGS=-fprofile-instr-generate -fcoverage-mapping'` |
+| coverage build | ok | 0 | 0.1 | `cmake --build build-release/coverage --target nmea_tests --parallel` |
+| coverage run | ok | 0 | 0.0 | `build-release/coverage/nmea_tests` |
+| coverage merge | ok | 0 | 0.0 | `llvm-profdata merge -sparse build-release/coverage/nmea_tests.profraw -o build-release/coverage/nmea_tests.profdata` |
+| coverage export | ok | 0 | 0.0 | `llvm-cov export -summary-only build-release/coverage/nmea_tests -instr-profile build-release/coverage/nmea_tests.profdata include/sensor_fusion/io/nmea/` |
 | accuracy | ok | 0 | 0.3 | `build-release/accuracy --out build-release/report/accuracy` |
-| ref_ekf | ok | 0 | 3.9 | `.venv/bin/python foreign_impl/ref_ekf.py data/kitti/2011_09_26/2011_09_26_drive_0009_sync/oxts --out build-release/report/kitti` |
+| ref_ekf | ok | 0 | 0.8 | `.venv/bin/python foreign_impl/ref_ekf.py data/kitti/2011_09_26/2011_09_26_drive_0009_sync/oxts --out build-release/report/kitti` |
 | kitti_run | ok | 0 | 0.0 | `build-release/kitti_run --oxts data/kitti/2011_09_26/2011_09_26_drive_0009_sync/oxts --gnss build-release/report/kitti/gnss_full.csv --gnss-outage build-release/report/kitti/gnss_outage.csv --out build-release/report/kitti` |
-| filterpy compare | ok | 0 | 1.0 | `.venv/bin/python foreign_impl/ref_ekf.py data/kitti/2011_09_26/2011_09_26_drive_0009_sync/oxts --out build-release/report/kitti --own build-release/report/kitti/kitti_estimates.csv --own-outage build-release/report/kitti/kitti_estimates_outage.csv --json build-release/report/kitti/filterpy_compare.json` |
+| filterpy compare | ok | 0 | 0.8 | `.venv/bin/python foreign_impl/ref_ekf.py data/kitti/2011_09_26/2011_09_26_drive_0009_sync/oxts --out build-release/report/kitti --own build-release/report/kitti/kitti_estimates.csv --own-outage build-release/report/kitti/kitti_estimates_outage.csv --json build-release/report/kitti/filterpy_compare.json` |
 | trajectories | ok | 0 | 0.4 | `.venv/bin/python tools/plot_trajectories.py --estimates build-release/report/kitti/kitti_estimates.csv --gnss build-release/report/kitti/gnss_full.csv --oxts data/kitti/2011_09_26/2011_09_26_drive_0009_sync/oxts --out docs/report/trajectories.png` |
-| batch_scaling | ok | 0 | 8.8 | `build-release/batch_scaling --out build-release/report/batch_scaling` |
+| batch_scaling | ok | 0 | 56.2 | `build-release/batch_scaling --out build-release/report/batch_scaling` |
