@@ -251,7 +251,7 @@ Ceiling MeasureCeiling(const MachineInfo& machine, std::span<const Scenario> dri
   ceiling.drives = subset.size();
   const auto allowed = AllowedCpus();
   ceiling.reason = CeilingUnavailable(machine, allowed);
-  if (!ceiling.reason.empty()) {
+  if (!ceiling.reason.empty() || !allowed.has_value()) {
     return ceiling;
   }
   const std::set<int> usable(allowed->begin(), allowed->end());
@@ -275,6 +275,7 @@ Ceiling MeasureCeiling(const MachineInfo& machine, std::span<const Scenario> dri
 
 std::vector<ClassRate> CeilingRates(const Ceiling& ceiling) {
   std::vector<ClassRate> rates;
+  rates.reserve(ceiling.classes.size());
   for (const ClassMeasurement& measured : ceiling.classes) {
     rates.push_back(measured.rate);
   }
