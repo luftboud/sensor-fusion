@@ -1,6 +1,6 @@
 """
     Reference EKF (filterpy) for the 2D scenario, plus metrics and plots.
-        - State x = [east, north, yaw, v];
+        - State x = [east, north, yaw, v, accel_bias, gyro_bias];
         - inputs ax, wz;
         - measurement = GNSS (east, north).
         - Model and parameters mirror include/sensor_fusion/ekf/ekf.h
@@ -32,8 +32,14 @@ PARAMS = dict(
     init_std_position=2.0,                  # m, per axis
     init_std_yaw=0.2,                       # rad
     init_std_speed=1.0,                     # m/s
+    init_accel_bias=0.0,                    # m/s^2
+    init_gyro_bias=0.0,                     # rad/s
+    init_std_accel_bias=0.02,               # m/s^2
+    init_std_gyro_bias=0.002,               # rad/s
     accel_noise_density=0.3,                # (m/s^2)/sqrt(Hz); increment variance = density^2 * dt
     gyro_noise_density=0.03,                # (rad/s)/sqrt(Hz)
+    accel_bias_walk=2e-4,                   # (m/s^2)/sqrt(s)
+    gyro_bias_walk=2e-5,                    # (rad/s)/sqrt(s)
     gnss_position_std=2.0,                  # m, filter measurement noise R (per axis)
 
     gnss_noise=2.0,                         # m, noise added to the synthetic fixes
@@ -97,29 +103,39 @@ def predict(ekf, accel_x, yaw_rate, dt, params):
     """
     Midpoint step and covariance propagation, as in PlanarEkf::Predict
     """
-    east, north, yaw, speed = ekf.x
-    delta_speed = accel_x * dt
-    delta_yaw = yaw_rate * dt
+    east, north, yaw, speed, accel_bias, gyro_bias = ekf.x
+    delta_speed = (accel_x - accel_bias) * dt
+    delta_yaw = (yaw_rate - gyro_bias) * dt
     yaw_mid = yaw + 0.5 * delta_yaw
     distance = (speed + 0.5 * delta_speed) * dt
     cos_yaw, sin_yaw = np.cos(yaw_mid), np.sin(yaw_mid)
 
-    transition = np.eye(4)
+    transition = np.eye(6)
     transition[0, 2] = -distance * sin_yaw
     transition[1, 2] = distance * cos_yaw
     transition[0, 3] = dt * cos_yaw
     transition[1, 3] = dt * sin_yaw
+    transition[3, 4] = -dt
+    transition[2, 5] = -dt
+    transition[0, 4] = -0.5 * dt * transition[0, 3]
+    transition[1, 4] = -0.5 * dt * transition[1, 3]
+    transition[0, 5] = -0.5 * dt * transition[0, 2]
+    transition[1, 5] = -0.5 * dt * transition[1, 2]
 
-    noise_jacobian = np.zeros((4, 2))
+    noise_jacobian = np.zeros((6, 4))
     noise_jacobian[0, 0] = 0.5 * transition[0, 3]
     noise_jacobian[1, 0] = 0.5 * transition[1, 3]
     noise_jacobian[3, 0] = 1.0
     noise_jacobian[0, 1] = 0.5 * transition[0, 2]
     noise_jacobian[1, 1] = 0.5 * transition[1, 2]
     noise_jacobian[2, 1] = 1.0
+    noise_jacobian[4, 2] = 1.0
+    noise_jacobian[5, 3] = 1.0
     increment_noise = np.diag([
         params["accel_noise_density"] ** 2 * dt,
         params["gyro_noise_density"] ** 2 * dt,
+        params["accel_bias_walk"] ** 2 * dt,
+        params["gyro_bias_walk"] ** 2 * dt,
     ])
 
     ekf.F = transition
@@ -129,6 +145,8 @@ def predict(ekf, accel_x, yaw_rate, dt, params):
         north + distance * sin_yaw,
         yaw + delta_yaw,
         speed + delta_speed,
+        accel_bias,
+        gyro_bias,
     ])
     ekf.predict_x = lambda u=0: None
     ekf.predict()
@@ -145,16 +163,25 @@ def run_ekf(scenario, fix_times, fix_positions, params):
     Row 0 is the initial state at times[0].
     """
     times = scenario["times"]
-    ekf = ExtendedKalmanFilter(dim_x=4, dim_z=2)
-    ekf.x = scenario["reference"][0].copy()
+    ekf = ExtendedKalmanFilter(dim_x=6, dim_z=2)
+    ekf.x = np.r_[
+        scenario["reference"][0],
+        params["init_accel_bias"],
+        params["init_gyro_bias"],
+    ]
     ekf.P = np.diag([
         params["init_std_position"] ** 2,
         params["init_std_position"] ** 2,
         params["init_std_yaw"] ** 2,
         params["init_std_speed"] ** 2,
+        params["init_std_accel_bias"] ** 2,
+        params["init_std_gyro_bias"] ** 2,
     ])
     gnss_noise_cov = np.eye(2) * params["gnss_position_std"] ** 2
-    measurement_jacobian = np.array([[1.0, 0, 0, 0], [0, 1.0, 0, 0]])
+    measurement_jacobian = np.array([
+        [1.0, 0, 0, 0, 0, 0],
+        [0, 1.0, 0, 0, 0, 0],
+    ])
 
     def apply_fix(fix_index):
         ekf.update(
@@ -164,7 +191,7 @@ def run_ekf(scenario, fix_times, fix_positions, params):
             R=gnss_noise_cov,
         )
 
-    states = np.zeros((len(times), 4))
+    states = np.zeros((len(times), 6))
     position_stds = np.zeros((len(times), 2))
     updated = np.zeros(len(times), dtype=bool)
 
@@ -277,7 +304,7 @@ def main():
                 print(f"{csv_path}: {own.shape[0]} rows, filterpy has "
                       f"{filterpy_states.shape[0]}")
                 continue
-            state_diff = np.abs(own[:, 1:5] - filterpy_states).max(axis=0)
+            state_diff = np.abs(own[:, 1:5] - filterpy_states[:, :4]).max(axis=0)
             std_diff = np.abs(own[:, 5:7] - filterpy_stds).max(axis=0)
             run["max_abs_diff"] = dict(zip(
                 ("east", "north", "yaw", "v", "std_east", "std_north"),

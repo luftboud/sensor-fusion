@@ -48,4 +48,4 @@ The arm64 build of numpy evaluates that last expression with one rounding (a fus
 
 ## Agreement with ref_ekf.py
 
-On drive 0009, with the fixes from the current `ref_ekf.py`, every value in `kitti_metrics.json` matches the Python computation to 1e-10 m or better. The spread comes from the trajectories, not from the metrics. A `kitti_run` built with clang or with gcc in Release matches filterpy to 8e-14 m.
+On drive 0009, with the fixes from the current `ref_ekf.py`, every value in `kitti_metrics.json` matches the Python computation to 1e-10 m or better. The spread comes from the trajectories, not from the metrics. A `kitti_run` built with gcc in Release matches filterpy to 6e-14 m.

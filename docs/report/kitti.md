@@ -11,15 +11,15 @@ Drive `data/kitti/2011_09_26/2011_09_26_drive_0009_sync/oxts`, 447 steps over 46
 | Metric | Value |
 | --- | --- |
 | raw GNSS RMSE, m | 2.108 |
-| filter RMSE, m | 1.328 |
-| filter RMSE reduction | 37.0% |
-| filter with outage, route RMSE, m | 4.351 |
-| filter with outage, window RMSE, m | 6.942 |
+| filter RMSE, m | 1.319 |
+| filter RMSE reduction | 37.4% |
+| filter with outage, route RMSE, m | 4.225 |
+| filter with outage, window RMSE, m | 6.732 |
 | IMU only, window RMSE, m | 22.980 |
 | reacquisition time, s | 30.43 |
-| error at reacquisition, filter, m | 13.713 |
+| error at reacquisition, filter, m | 13.299 |
 | error at reacquisition, IMU only, m | 32.095 |
-| reacquisition ratio | 2.34x |
+| reacquisition ratio | 2.41x |
 
 ## Agreement with filterpy (filterpy_compare.json)
 
@@ -27,8 +27,8 @@ filterpy 2.0.0; max |own - filterpy| per column.
 
 | Run | Rows | east | north | yaw | v | std_east | std_north |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| full | 447 | 5.7e-14 | 3.9e-14 | 6.7e-16 | 1.4e-14 | 2.4e-15 | 2.7e-15 |
-| outage | 447 | 5.7e-14 | 5.5e-14 | 1.3e-15 | 1.1e-14 | 1.6e-14 | 5.3e-15 |
+| full | 447 | 2.8e-14 | 1.7e-14 | 2e-15 | 1e-14 | 4.7e-15 | 2.4e-15 |
+| outage | 447 | 5.7e-14 | 2.6e-14 | 8.9e-16 | 5.3e-15 | 2.8e-14 | 7.1e-15 |
 
 ## Trajectories
 

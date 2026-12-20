@@ -70,12 +70,11 @@ Use the GNSS files that the current `ref_ekf.py` writes. Files from an older ver
 | `--gnss-outage FILE` | required | the same fixes with the outage window cut out: every fix of `--gnss` outside the window, in the same order, and none inside |
 | `--out DIR` | `build/report/kitti` | output directory, created if missing |
 | `--outage-start S`, `--outage-length S` | 15, 15 | the outage window `[start, start + length)` for the metrics; it must be the window that `ref_ekf.py` cut from the fixes |
-| `--initial-position-std`, `--initial-yaw-std`, `--initial-speed-std`, `--accel-noise-density`, `--gyro-noise-density`, `--gnss-position-std` | `PARAMS` in `ref_ekf.py` | filter parameters, the same names as the `EkfConfig` fields |
-| `--initial-accel-bias-std`, `--initial-gyro-bias-std`, `--accel-bias-walk`, `--gyro-bias-walk` | 0 | the IMU bias states, off by default |
+| `--initial-position-std`, `--initial-yaw-std`, `--initial-speed-std`, `--initial-accel-bias-std`, `--initial-gyro-bias-std`, `--accel-noise-density`, `--gyro-noise-density`, `--accel-bias-walk`, `--gyro-bias-walk`, `--gnss-position-std` | `PARAMS` in `ref_ekf.py` | filter parameters, the same names as the `EkfConfig` fields |
 
-The filter starts at `reference[0]`, as `ref_ekf.py` does. Pass a flag only if the Python side changes the same value.
+The filter starts at `reference[0]` with both IMU biases initialized to zero (`init_accel_bias = 0`, `init_gyro_bias = 0`), as `ref_ekf.py` does. Pass a flag only if the Python side changes the same value.
 
-The defaults are not those of `EkfConfig`. The [filter](ekf-model.md) has two IMU bias states that `ref_ekf.py` does not have yet, and the defaults of `EkfConfig` describe the IMU of the synthetic drive. With the four bias parameters at 0 both biases stay at zero, and the filter is the four-state model of `ref_ekf.py`. So criterion 1 checks the shared part of the model, not the bias states.
+Both `kitti_run` and `ref_ekf.py` run the six-state [filter](ekf-model.md). The bias prior and random-walk defaults come from `EkfConfig`; only `accel_noise_density` (`0.3`) and `gyro_noise_density` (`0.03`) differ from `EkfConfig` defaults, because `EkfConfig` describes the IMU of the synthetic drive rather than KITTI.
 
 Outputs, one row per IMU step:
 
@@ -105,11 +104,11 @@ stdout stays empty. A one-line status or the reason for a failure goes to stderr
 - 1: an input does not read, the outage file is not the full file without the outage window, the filter fails, or an output cannot be written;
 - 2: bad arguments, including filter parameters that `EkfConfig` rejects.
 
-On drive 0009, both C++ trajectories match filterpy 2.0.0 to 8e-14 m in position and 2e-14 m in standard deviation, built with clang or with gcc (see [metrics](metrics.md#agreement-with-ref_ekfpy)). The metrics are:
+On drive 0009, both C++ trajectories match filterpy 2.0.0 to 6e-14 m in position and 3e-14 m in standard deviation, built with gcc in Release (see [metrics](metrics.md#agreement-with-ref_ekfpy)). The metrics are:
 
 | Metric | Value |
 | --- | --- |
 | raw GNSS RMSE | 2.108 m |
-| filter RMSE | 1.328 m, 37% below raw GNSS |
-| outage window RMSE, filter / IMU only | 6.942 m / 22.980 m |
-| error at reacquisition (30.43 s), filter / IMU only | 13.71 m / 32.09 m, ratio 2.3 |
+| filter RMSE | 1.319 m, 37% below raw GNSS |
+| outage window RMSE, filter / IMU only | 6.732 m / 22.980 m |
+| error at reacquisition (30.43 s), filter / IMU only | 13.30 m / 32.09 m, ratio 2.4 |
