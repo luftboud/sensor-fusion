@@ -83,14 +83,14 @@ Only `met` is a pass. `not run`, `not measured`, `stale` and `partial` are not. 
 
 Include `sensor_fusion/ekf/ekf_batch.h` and call `RunEkfBatch(drives, worker_count, config)` with a sequence of `Scenario` objects. Each result is the trajectory for the drive at the same index, and it is the same for every worker count. For synthetic runs, generate one scenario per seed before calling the batch API.
 
-`batch_scaling` measures criterion 5. It records the machine in its JSON (core classes, SMT, clocks, the CPUs this process may use) and the load of other processes before and after the runs. The report explains the verdict with them. Use a Release build:
+`batch_scaling` measures criterion 5: at least 70% of the hardware ceiling, which it measures by running each core class alone with CPU affinity. It also records the machine in its JSON (core classes, SMT, clocks, the CPUs this process may use) and the load of other processes before and after the runs. On macOS there is no CPU affinity, so only a raw efficiency of 70% or more can pass there. Use a Release build:
 
 ```bash
 cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release
 python tools/report.py --build-dir build-release --python .venv/bin/python
 ```
 
-The method, the run on an Intel i9-13980HX and the per-core-kind runs with `taskset` are in [docs/batch-scaling.md](docs/batch-scaling.md) ([Ukrainian](docs/ua/batch-scaling.md)). The machine and load detection is tested on macOS and Linux; the Windows code has not been run.
+The method, the run on an Intel i9-13980HX and the per-core-kind runs with `taskset` are in [docs/batch-scaling.md](docs/batch-scaling.md) ([Ukrainian](docs/ua/batch-scaling.md)). The machine, load and affinity code is tested on macOS and Linux; the Windows code has not been run.
 
 ## Contributing
 
