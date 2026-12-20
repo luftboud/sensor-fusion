@@ -27,7 +27,7 @@
 #include "sensor_fusion/ekf/scenario.h"
 #include "sensor_fusion/sim/synthetic_drive.h"
 
-#if defined(_WIN32)
+#ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -73,7 +73,7 @@ struct Timing {
 // process started. Windows charges thread time in scheduler ticks (about
 // 15.6 ms), so short runs there read coarser than on macOS and Linux.
 std::optional<double> ProcessCpuSeconds() {
-#if defined(_WIN32)
+#ifdef _WIN32
   FILETIME creation{};
   FILETIME exit{};
   FILETIME kernel{};
@@ -96,7 +96,7 @@ std::optional<double> ProcessCpuSeconds() {
   const auto seconds = [](const timeval& time) {
     constexpr double kSecondsPerMicrosecond = 1e-6;
     return static_cast<double>(time.tv_sec) +
-           static_cast<double>(time.tv_usec) * kSecondsPerMicrosecond;
+           (static_cast<double>(time.tv_usec) * kSecondsPerMicrosecond);
   };
   return seconds(usage.ru_utime) + seconds(usage.ru_stime);
 #else
@@ -139,7 +139,7 @@ void WriteJsonString(std::ostream& out, std::string_view text) {
     if (c == '"' || c == '\\') {
       out << '\\' << c;
     } else if (static_cast<unsigned char>(c) < 0x20) {
-      out << "\\u" << std::hex << std::setw(4) << std::setfill('0')
+      out << R"(\u)" << std::hex << std::setw(4) << std::setfill('0')
           << static_cast<int>(c) << std::dec << std::setfill(' ');
     } else {
       out << c;
@@ -189,7 +189,7 @@ void WriteMachine(std::ostream& out, const MachineInfo& machine) {
 }
 
 void WriteLoad(std::ostream& out, const Load& load) {
-  out << "  \"load\": {\"window_seconds\": "
+  out << R"(  "load": {"window_seconds": )"
       << std::chrono::duration<double>(kLoadWindow).count()
       << ", \"limit_busy_cpus\": " << kLoadLimitCpus
       << ", \"before_busy_cpus\": ";
