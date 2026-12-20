@@ -24,6 +24,12 @@ inline constexpr double kCriterion2MinReduction = 0.3;
 // the correction is at least this many times the error with it.
 inline constexpr double kCriterion3MinRatio = 3.0;
 
+// Criterion 4: the static filter's step is faster than the dynamic one's.
+// The speedup is the mean time of the dynamic step over the mean time of the
+// static step, from ekf_bench in a Release build. It must be above this value
+// for Predict and for Update, in the SIMD build and in the scalar build.
+inline constexpr double kCriterion4MinStaticSpeedup = 1.0;
+
 // Criterion 5: at every measured worker count, the speedup T1 / T_workers is
 // at least this fraction of the hardware ceiling for that count: the sum of the
 // fastest CPUs, each measured alone, per core class and with SMT (see

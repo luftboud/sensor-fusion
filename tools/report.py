@@ -3,8 +3,9 @@
     against the success criteria of docs/project.md.
 
     This script computes no criterion formula. The numbers come from the C++
-    programs (apps/report/accuracy.cpp, apps/report/kitti_run.cpp and
-    apps/report/batch_scaling.cpp) and from foreign_impl/ref_ekf.py. The
+    programs (apps/report/accuracy.cpp, apps/report/kitti_run.cpp,
+    apps/report/batch_scaling.cpp and benchmarks/ekf_bench.cpp) and from
+    foreign_impl/ref_ekf.py. The
     targets come from include/sensor_fusion/ekf/targets.h. The script runs the
     programs, reads their JSON, compares the numbers with the targets and
     prints them. A result that did not run is never shown as met.
@@ -18,9 +19,10 @@
     spinners, a panel and a coloured table; otherwise, or with --plain, it is
     plain text. NO_COLOR and a non-terminal stdout turn colours off.
 
-    Writes docs/report/summary.md, docs/report/accuracy.md and
-    docs/report/kitti.md, and prints one table. The raw JSON stays in
-    <build>/report/. Exit status: 0 the report was made, 1 the build failed or
+    Writes docs/report/summary.md, docs/report/accuracy.md,
+    docs/report/kitti.md and docs/report/benchmarks.md, and prints one table.
+    The benchmarks are built in a separate Release tree, <build>/bench. The
+    raw JSON stays in <build>/report/. Exit status: 0 the report was made, 1 the build failed or
     the script itself failed; with --strict, also 1 when a criterion is not met.
 """
 
@@ -500,6 +502,67 @@ def class_rates_text(ceiling):
     return "per core class alone: " + ", ".join(parts)
 
 
+BENCH_BUILDS = ("simd", "scalar")
+
+
+def bench_valid(bench):
+    return bench is not None and bench.get("producer") == "ekf_bench" \
+        and bench.get("schema") == 1
+
+
+def bench_release(bench):
+    build = bench["build"]
+    return build.get("optimized") is True and build.get("type") == "Release"
+
+
+def criterion_4(benches, tests, scaling, targets):
+    """benches maps "simd" and "scalar" to the JSON of ekf_bench and
+    ekf_bench_scalar, or None where that program did not run."""
+    bound = targets.get("kCriterion4MinStaticSpeedup")
+    target = ("static step > " + (f"{bound:g}" if bound is not None else "?")
+              + "x dynamic; SIMD; batch; no hot-path alloc")
+    source = "ekf_bench_*.json, ctest.xml, batch_scaling.json"
+    if bound is None:
+        return Criterion("4", target, "n/a", NOT_RUN, "targets.h",
+                         "kCriterion4MinStaticSpeedup is missing from targets.h")
+    missing = [name for name in BENCH_BUILDS if benches.get(name) is None]
+    if missing:
+        return Criterion("4", target, "n/a", NOT_RUN, source,
+                         "did not run: " + ", ".join(f"ekf_bench ({m})" for m in missing))
+    if not all(bench_valid(benches[name]) for name in BENCH_BUILDS):
+        return Criterion("4", target, "n/a", STALE, source,
+                         "unknown producer or schema")
+    if not all(bench_release(benches[name]) for name in BENCH_BUILDS):
+        return Criterion("4", target, "n/a", NOT_MEASURED, source,
+                         "ekf_bench was not built as an optimized Release build")
+
+    speedups = {(name, op): benches[name]["static_speedup"][op]
+                for name in BENCH_BUILDS for op in ("predict", "update")}
+    measured = "static speedup " + "; ".join(
+        f"{op} {times(speedups[('simd', op)])} SIMD, {times(speedups[('scalar', op)])} scalar"
+        for op in ("predict", "update"))
+    parts = []
+    status = MET
+    slow = [f"{op} ({name})" for (name, op), value in speedups.items() if not value > bound]
+    if slow:
+        status = NOT_MET
+        parts.append("not above the target: " + ", ".join(slow))
+    alloc = tests.get("alloc_tests") if tests else None
+    if alloc is None:
+        status = PARTIAL if status == MET else status
+    elif alloc != "passed":
+        status = NOT_MET
+    parts.append(f"alloc_tests {alloc or 'did not run'}")
+    if not scaling_valid(scaling):
+        if status == MET:
+            status = PARTIAL
+        parts.append("batch approach not measured (batch_scaling did not run)")
+    simd = benches["simd"]
+    parts.append(f"SIMD backend {simd['simd']['backend']}; see benchmarks.md")
+    parts.append(machine_text(simd["machine"]))
+    return Criterion("4", target, measured, status, source, "; ".join(parts))
+
+
 def criterion_5(scaling, targets):
     bound = targets.get("kCriterion5MinEfficiency")
     target = (f">= {bound * 100:g}% of the hardware ceiling; vs Eigen"
@@ -600,13 +663,14 @@ def criterion_7(figure):
     measured = f"{len(present)}/{len(parts)} parts"
     status = MET if not missing else PARTIAL if present else NOT_MET
     note = "missing: " + ", ".join(missing) if missing else ""
-    note += ("; " if note else "") + "optimization and Eigen measurements pending"
+    note += ("; " if note else "") + "Eigen measurements pending"
     if status == MET:
         status = PARTIAL  # The report has only the batch scaling table.
     return Criterion("7", target, measured, status, "files", note)
 
 
-def evaluate(targets, accuracy, compare, tests, coverage, coverage_reason, figure, scaling):
+def evaluate(targets, accuracy, compare, tests, coverage, coverage_reason, figure,
+             scaling, benches):
     return [
         criterion_1(compare, targets),
         criterion_from_accuracy(
@@ -615,8 +679,7 @@ def evaluate(targets, accuracy, compare, tests, coverage, coverage_reason, figur
         criterion_from_accuracy(
             "3", accuracy, targets, "kCriterion3MinRatio", times,
             lambda bound: f">= {bound:g}x at reacquisition"),
-        Criterion("4", "3 optimizations; no hot-path alloc",
-                  "n/a", NOT_MEASURED, "-", "benchmarks are not implemented yet"),
+        criterion_4(benches, tests, scaling, targets),
         criterion_5(scaling, targets),
         criterion_6(tests, coverage, coverage_reason, targets),
         criterion_7(figure),
@@ -872,8 +935,9 @@ def summary_md(env, criteria, tests, steps, scaling):
                         status_mark.get(c.status, f"**{c.status}**"),
                         c.source, c.note) for c in criteria]), "",
              "Details: [accuracy.md](accuracy.md) (synthetic drive, criteria 2 "
-             "and 3) and [kitti.md](kitti.md) (KITTI drive, criterion 1 and "
-             "information metrics).", ""]
+             "and 3), [kitti.md](kitti.md) (KITTI drive, criterion 1 and "
+             "information metrics) and [benchmarks.md](benchmarks.md) (filter "
+             "step and matrix operations, criterion 4).", ""]
     parts += scaling_md(scaling) + ["## Tests", ""]
     if tests:
         parts.append(md_table(("Test", "Result"), sorted(tests.items())))
@@ -982,6 +1046,78 @@ def kitti_md(metrics, compare, reason, has_figure=False):
         parts += ["", "## Trajectories", "",
                   "![KITTI trajectories: reference, EKF (C++), and raw GNSS](trajectories.png)"]
     return "\n".join(parts) + "\n"
+
+
+def benchmarks_md(benches, reason):
+    parts = [GENERATED, "", "# Filter step and matrix benchmarks", "",
+             "Criterion 4. Programs `ekf_bench` (SIMD path of `include/matrix`) and "
+             "`ekf_bench_scalar` (`MATRIX_USE_SIMD=0`, compiler auto-vectorization "
+             "off), the same source `benchmarks/ekf_bench.cpp` built twice in "
+             "`<build>/bench`. Times are nanoseconds per call.", ""]
+    valid = {name: bench for name, bench in benches.items() if bench_valid(bench)}
+    if len(valid) != len(BENCH_BUILDS):
+        return "\n".join(parts + [f"The benchmarks did not run: {reason or 'invalid JSON'}.", ""])
+    simd, scalar = valid["simd"], valid["scalar"]
+
+    def stats(row):
+        ns = row["ns"]
+        return f"{ns['mean']:.1f} ± {ns['stddev']:.1f}"
+
+    def rows_by_key(bench, key):
+        return {(row["matrices"], row.get("size"), row["op"]): row for row in bench[key]}
+
+    conditions = [("CPU", machine_text(simd["machine"]))]
+    for name, bench in (("SIMD build", simd), ("scalar build", scalar)):
+        build = bench["build"]
+        conditions += [
+            (f"{name}: SIMD", f"{bench['simd']['backend']}, "
+                              f"{bench['simd']['doubles_per_register']} double(s) per register"),
+            (f"{name}: compiler", build["compiler"]),
+            (f"{name}: flags", f"`{build['flags']}`" if build["flags"] else "(none)"),
+            (f"{name}: build type", build["type"] or "(none)"),
+            (f"{name}: auto-vectorization", "on" if build["autovectorization"] else "off"),
+        ]
+    parts += ["## Conditions", "", md_table(("Key", "Value"), conditions), "",
+              f"Each row is {simd['repeats']} timed repeats after {simd['warmup']} "
+              "warm-up repeats and a 0.5 s spin-up; mean ± sample standard "
+              "deviation of the per-call time of the repeats.", ""]
+
+    steps_simd, steps_scalar = rows_by_key(simd, "steps"), rows_by_key(scalar, "steps")
+    step_rows = []
+    for op in ("predict", "update"):
+        for matrices in ("static", "dynamic"):
+            key = (matrices, None, op)
+            step_rows.append((op, matrices, stats(steps_simd[key]),
+                              stats(steps_scalar[key]),
+                              times(steps_scalar[key]["ns"]["mean"] / steps_simd[key]["ns"]["mean"])))
+    parts += [f"## One filter step ({simd['state_size']} states)", "",
+              "A step starts from a filter primed on 1000 IMU steps of the demo "
+              "drive; every repeat starts from a copy of it, made outside the timer.", "",
+              md_table(("Step", "Matrices", "SIMD, ns", "Scalar, ns", "Scalar / SIMD"),
+                       step_rows), "",
+              md_table(("Static speedup (dynamic / static)", "SIMD build", "Scalar build"),
+                       [(op, times(simd["static_speedup"][op]),
+                         times(scalar["static_speedup"][op]))
+                        for op in ("predict", "update")]), ""]
+
+    ops_simd, ops_scalar = rows_by_key(simd, "matrix_ops"), rows_by_key(scalar, "matrix_ops")
+    op_rows = []
+    for key, row in ops_simd.items():
+        other = ops_scalar.get(key)
+        if other is None:
+            continue
+        matrices, size, op = key
+        op_rows.append((f"{size}x{size}", op, matrices, stats(row), stats(other),
+                        times(other["ns"]["mean"] / row["ns"]["mean"])))
+    parts += ["## Matrix operations", "",
+              md_table(("Size", "Operation", "Matrices", "SIMD, ns", "Scalar, ns",
+                        "Scalar / SIMD"), op_rows), "",
+              "The SIMD path covers `add`, `sub`, `scale`, the product (through "
+              "`axpy`), the determinant and the inverse. A filter step also runs "
+              "Givens rotations (`givens_reduce_row`), `hconcat`/`vconcat` and "
+              "scalar code, which have no SIMD path, so the SIMD effect on a whole "
+              "step can be smaller than on the matrix operations.", ""]
+    return "\n".join(parts)
 
 
 # --------------------------------------------------------------------------
@@ -1134,10 +1270,53 @@ def main():
     else:
         skip_step(steps, "batch_scaling", f"{scaling_program} is not built")
 
-    # 5. Verdicts and output.
+    # 5. Filter step and matrix benchmarks: criterion 4. They need an
+    # optimized build, so they get their own Release tree with the compiler
+    # of the main build.
+    benches = {name: None for name in BENCH_BUILDS}
+    bench_dir = build_dir / "bench"
+    bench_programs = {"simd": bench_dir / "ekf_bench",
+                      "scalar": bench_dir / "ekf_bench_scalar"}
+    bench_out = out / "ekf_bench"
+    bench_reason = ""
+    bench_built = not args.skip_build
+    if args.skip_build:
+        bench_built = all(program.is_file() for program in bench_programs.values())
+        if not bench_built:
+            bench_reason = "--skip-build and no Release benchmark build"
+            skip_step(steps, "bench build", bench_reason)
+    else:
+        configure_bench = ["cmake", "-S", ROOT, "-B", bench_dir,
+                           "-DCMAKE_BUILD_TYPE=Release"]
+        compiler = cmake_cache(build_dir).get("CMAKE_CXX_COMPILER")
+        if compiler:
+            configure_bench.append(f"-DCMAKE_CXX_COMPILER={compiler}")
+        if run_step(steps, "bench configure", configure_bench).ok:
+            bench_built = run_step(steps, "bench build", [
+                "cmake", "--build", bench_dir, "--parallel",
+                "--target", "ekf_bench", "ekf_bench_scalar"]).ok
+            if not bench_built:
+                bench_reason = "the Release benchmark build failed"
+        else:
+            bench_built = False
+            bench_reason = "the Release benchmark configure failed"
+            skip_step(steps, "bench build", bench_reason)
+    for name, program in bench_programs.items():
+        step_name = f"ekf_bench ({name})"
+        if not bench_built:
+            skip_step(steps, step_name, bench_reason)
+            continue
+        json_path = bench_out / f"ekf_bench_{name}.json"
+        remove(json_path)
+        if run_step(steps, step_name, [program, "--out", bench_out]).ok:
+            benches[name] = read_json(json_path)
+        elif not bench_reason:
+            bench_reason = f"{program.name} failed"
+
+    # 6. Verdicts and output.
     targets = read_targets()
     criteria = evaluate(targets, accuracy, compare, tests, coverage,
-                        coverage_reason, figure, scaling)
+                        coverage_reason, figure, scaling, benches)
     env = environment(build_dir, args.python, scaling)
     failed_steps = [s.name for s in steps if s.status == "failed"]
 
@@ -1150,7 +1329,9 @@ def main():
         (DOCS_REPORT / "kitti.md").write_text(
             kitti_md(metrics, compare, kitti_reason,
                      has_figure=figure is not None and figure.is_file()))
-        docs = f"{DOCS_REPORT.relative_to(ROOT)}/summary.md, accuracy.md, kitti.md"
+        (DOCS_REPORT / "benchmarks.md").write_text(benchmarks_md(benches, bench_reason))
+        docs = (f"{DOCS_REPORT.relative_to(ROOT)}/summary.md, accuracy.md, kitti.md, "
+                "benchmarks.md")
     UI.final(env, criteria, failed_steps, docs)
 
     if not built:
