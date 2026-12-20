@@ -70,9 +70,12 @@ Use the GNSS files that the current `ref_ekf.py` writes. Files from an older ver
 | `--gnss-outage FILE` | required | the same fixes with the outage window cut out: every fix of `--gnss` outside the window, in the same order, and none inside |
 | `--out DIR` | `build/report/kitti` | output directory, created if missing |
 | `--outage-start S`, `--outage-length S` | 15, 15 | the outage window `[start, start + length)` for the metrics; it must be the window that `ref_ekf.py` cut from the fixes |
-| `--initial-position-std`, `--initial-yaw-std`, `--initial-speed-std`, `--accel-noise-density`, `--gyro-noise-density`, `--gnss-position-std` | `EkfConfig` | filter parameters, the same names as the `EkfConfig` fields |
+| `--initial-position-std`, `--initial-yaw-std`, `--initial-speed-std`, `--accel-noise-density`, `--gyro-noise-density`, `--gnss-position-std` | `PARAMS` in `ref_ekf.py` | filter parameters, the same names as the `EkfConfig` fields |
+| `--initial-accel-bias-std`, `--initial-gyro-bias-std`, `--accel-bias-walk`, `--gyro-bias-walk` | 0 | the IMU bias states, off by default |
 
-The filter starts at `reference[0]`, as `ref_ekf.py` does. The defaults of `EkfConfig` equal `PARAMS` in `ref_ekf.py`. Pass a flag only if the Python side changes the same value.
+The filter starts at `reference[0]`, as `ref_ekf.py` does. Pass a flag only if the Python side changes the same value.
+
+The defaults are not those of `EkfConfig`. The [filter](ekf-model.md) has two IMU bias states that `ref_ekf.py` does not have yet, and the defaults of `EkfConfig` describe the IMU of the synthetic drive. With the four bias parameters at 0 both biases stay at zero, and the filter is the four-state model of `ref_ekf.py`. So criterion 1 checks the shared part of the model, not the bias states.
 
 Outputs, one row per IMU step:
 
@@ -89,7 +92,7 @@ Outputs, one row per IMU step:
 | `producer` | `"kitti_run"` |
 | `dataset` | `oxts` as passed, `steps`, and `duration_s` from the first step to the last |
 | `gnss` | `full_fixes`, `outage_fixes`, `outage_start_s`, `outage_length_s` |
-| `config` | the six filter parameters, named like the flags: `initial_position_std` for `--initial-position-std` |
+| `config` | the ten filter parameters, named like the flags: `initial_position_std` for `--initial-position-std` |
 | `metrics` | `raw_gnss_rmse_m`, `filter_rmse_m`, `filter_rmse_reduction`, `filter_outage_rmse_route_m`, `filter_outage_rmse_window_m`, `imu_only_window_rmse_m`, and `reacquisition` with `t_s`, `filter_error_m`, `imu_only_error_m`, `ratio` |
 
 The `_m` and `_s` suffixes are metres and seconds. The metrics are those of [`FusionMetrics`](metrics.md#the-set). A value with nothing to average is `null`, and so is `reacquisition` when no fix follows the window.

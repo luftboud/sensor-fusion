@@ -13,7 +13,7 @@
 namespace sensor_fusion {
 
 // Configuration for the dynamic-size filter. state_size is the dimension of
-// the state. The 2D model has four states, so any other value is rejected
+// the state. The 2D model has six states, so any other value is rejected
 // with std::invalid_argument.
 struct DynamicEkfConfig {
   EkfConfig filter = {};
@@ -53,7 +53,7 @@ class PlanarEkfDynamic : public PlanarEkfCore<DynamicMatrixPolicy> {
 
 // Runs the dynamic-size filter with the same input and output as RunEkf. The
 // estimates are equal to RunEkf's up to rounding. The validation rules are
-// the same. Throws std::invalid_argument if config.state_size is not 4.
+// the same. Throws std::invalid_argument if config.state_size is not 6.
 inline std::vector<EkfEstimate> RunEkfDynamic(
     std::span<const PlanarImu> imu, std::span<const GnssFix> gnss,
     const DynamicEkfConfig& config = {}) {

@@ -70,9 +70,12 @@ python foreign_impl/ref_ekf.py data/kitti/2011_09_26/2011_09_26_drive_0009_sync/
 | `--gnss-outage FILE` | обов'язковий | ті самі фікси з вирізаним вікном відключення: кожен фікс `--gnss` поза вікном, у тому самому порядку, і жодного всередині |
 | `--out DIR` | `build/report/kitti` | каталог для результатів, створюється за потреби |
 | `--outage-start S`, `--outage-length S` | 15, 15 | вікно відключення `[start, start + length)` для метрик; має бути тим вікном, яке `ref_ekf.py` вирізав із фіксів |
-| `--initial-position-std`, `--initial-yaw-std`, `--initial-speed-std`, `--accel-noise-density`, `--gyro-noise-density`, `--gnss-position-std` | `EkfConfig` | параметри фільтра, назви як у полів `EkfConfig` |
+| `--initial-position-std`, `--initial-yaw-std`, `--initial-speed-std`, `--accel-noise-density`, `--gyro-noise-density`, `--gnss-position-std` | `PARAMS` у `ref_ekf.py` | параметри фільтра, назви як у полів `EkfConfig` |
+| `--initial-accel-bias-std`, `--initial-gyro-bias-std`, `--accel-bias-walk`, `--gyro-bias-walk` | 0 | стани зміщень IMU, типово вимкнені |
 
-Фільтр стартує з `reference[0]`, як і `ref_ekf.py`. Типові значення `EkfConfig` дорівнюють `PARAMS` у `ref_ekf.py`. Передавайте прапорець, лише якщо те саме значення змінено й у Python.
+Фільтр стартує з `reference[0]`, як і `ref_ekf.py`. Передавайте прапорець, лише якщо те саме значення змінено й у Python.
+
+Типові значення тут не ті, що в `EkfConfig`. [Фільтр](ekf-model.md) має два стани зміщень IMU, яких у `ref_ekf.py` ще немає, а типові значення `EkfConfig` описують IMU синтетичної поїздки. Коли чотири параметри зміщень дорівнюють 0, обидва зміщення лишаються нульовими, і фільтр є моделлю `ref_ekf.py` з чотирма станами. Тому критерій 1 перевіряє спільну частину моделі, а не стани зміщень.
 
 Результати, по рядку на крок IMU:
 
@@ -89,7 +92,7 @@ python foreign_impl/ref_ekf.py data/kitti/2011_09_26/2011_09_26_drive_0009_sync/
 | `producer` | `"kitti_run"` |
 | `dataset` | `oxts`, як його передали, `steps` і `duration_s` від першого кроку до останнього |
 | `gnss` | `full_fixes`, `outage_fixes`, `outage_start_s`, `outage_length_s` |
-| `config` | шість параметрів фільтра з назвами, як у прапорців: `initial_position_std` для `--initial-position-std` |
+| `config` | десять параметрів фільтра з назвами, як у прапорців: `initial_position_std` для `--initial-position-std` |
 | `metrics` | `raw_gnss_rmse_m`, `filter_rmse_m`, `filter_rmse_reduction`, `filter_outage_rmse_route_m`, `filter_outage_rmse_window_m`, `imu_only_window_rmse_m` і `reacquisition` з `t_s`, `filter_error_m`, `imu_only_error_m`, `ratio` |
 
 Суфікси `_m` і `_s` — метри й секунди. Метрики ті самі, що у [`FusionMetrics`](metrics.md#набір). Значення, для якого нема чого усереднювати, дорівнює `null`; так само `reacquisition`, коли після вікна немає фікса.

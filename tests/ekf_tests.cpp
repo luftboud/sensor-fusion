@@ -1,6 +1,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <iostream>
 #include <limits>
 #include <numbers>
@@ -8,6 +9,7 @@
 #include <vector>
 
 #include "sensor_fusion/ekf/ekf.h"
+#include "sensor_fusion/ekf/ekf_dynamic.h"
 #include "sensor_fusion/ekf/scenario.h"
 #include "sensor_fusion/ekf/state.h"
 #include "sensor_fusion/sim/synthetic_drive.h"
@@ -21,6 +23,7 @@ using sensor_fusion::GenerateScenario;
 using sensor_fusion::GnssFix;
 using sensor_fusion::PlanarImu;
 using sensor_fusion::RunEkf;
+using sensor_fusion::RunEkfDynamic;
 using sensor_fusion::State2d;
 using sensor_fusion::SyntheticConfig;
 
@@ -89,8 +92,12 @@ void TestOffGridFixes() {
       .initial_position_std = 1.0,
       .initial_yaw_std = 0.0,
       .initial_speed_std = 0.0,
+      .initial_accel_bias_std = 0.0,
+      .initial_gyro_bias_std = 0.0,
       .accel_noise_density = 0.0,
       .gyro_noise_density = 0.0,
+      .accel_bias_walk = 0.0,
+      .gyro_bias_walk = 0.0,
       .gnss_position_std = 1.0,
   };
   const auto estimates = RunEkf(imu, gnss, config);
@@ -141,8 +148,12 @@ void TestAccelerationNoiseCovariance() {
       .initial_position_std = 0.0,
       .initial_yaw_std = 0.0,
       .initial_speed_std = 0.0,
+      .initial_accel_bias_std = 0.0,
+      .initial_gyro_bias_std = 0.0,
       .accel_noise_density = 0.5,
       .gyro_noise_density = 0.0,
+      .accel_bias_walk = 0.0,
+      .gyro_bias_walk = 0.0,
   };
   const auto estimates = RunEkf(imu, {}, config);
   if (!CHECK(estimates.size() == imu.size())) {
@@ -162,8 +173,12 @@ void TestFixCorrectsYawAndSpeed() {
       .initial_position_std = 0.0,
       .initial_yaw_std = 0.5,
       .initial_speed_std = 1.0,
+      .initial_accel_bias_std = 0.0,
+      .initial_gyro_bias_std = 0.0,
       .accel_noise_density = 0.0,
       .gyro_noise_density = 0.0,
+      .accel_bias_walk = 0.0,
+      .gyro_bias_walk = 0.0,
       .gnss_position_std = 1.0,
   };
   const auto estimates = RunEkf(imu, gnss, config);
@@ -178,6 +193,111 @@ void TestFixCorrectsYawAndSpeed() {
   CHECK(Near(corrected.state.v, 3.0));
   CHECK(Near(corrected.std_east, std::sqrt(0.5)));
   CHECK(Near(corrected.std_north, std::sqrt(0.5)));
+}
+
+// No prior uncertainty and no process noise: each test below switches on the
+// one term it is about.
+constexpr EkfConfig kCertain{
+    .initial_position_std = 0.0,
+    .initial_yaw_std = 0.0,
+    .initial_speed_std = 0.0,
+    .initial_accel_bias_std = 0.0,
+    .initial_gyro_bias_std = 0.0,
+    .accel_noise_density = 0.0,
+    .gyro_noise_density = 0.0,
+    .accel_bias_walk = 0.0,
+    .gyro_bias_walk = 0.0,
+    .gnss_position_std = 1.0,
+};
+
+void TestKnownBiasIsSubtracted() {
+  constexpr double kTurn = std::numbers::pi / 2.0;
+  const std::array imu{PlanarImu{.t = 0.0, .ax = 0.5, .wz = kTurn + 0.25},
+                       PlanarImu{.t = 1.0}};
+  EkfConfig config = kCertain;
+  config.initial_state.v = 2.0;
+  config.initial_accel_bias = 0.5;
+  config.initial_gyro_bias = 0.25;
+  const auto estimates = RunEkf(imu, {}, config);
+  if (!CHECK(estimates.size() == imu.size())) {
+    return;
+  }
+  // The same quarter turn at constant speed as in TestTurningPrediction().
+  CHECK(Near(estimates.back().state.east, std::sqrt(2.0)));
+  CHECK(Near(estimates.back().state.north, std::sqrt(2.0)));
+  CHECK(Near(estimates.back().state.yaw, kTurn));
+  CHECK(Near(estimates.back().state.v, 2.0));
+  CHECK(estimates.back().accel_bias == 0.5);
+  CHECK(estimates.back().gyro_bias == 0.25);
+}
+
+void TestFixCorrectsAccelBias() {
+  const std::array imu{PlanarImu{.t = 0.0}, PlanarImu{.t = 1.0}};
+  const std::array gnss{GnssFix{.t = 1.0, .east = 4.0}};
+  EkfConfig config = kCertain;
+  config.initial_accel_bias_std = 2.0;
+  const auto estimates = RunEkf(imu, gnss, config);
+  if (!CHECK(estimates.size() == imu.size())) {
+    return;
+  }
+  // A bias b moves the car by -b / 2 and its speed by -b. With variance 4
+  // of b the position variance is 1, as large as that of the fix, so the fix
+  // is taken by half: 2 m, which is a bias of -4 m/s^2.
+  const EkfEstimate& corrected = estimates.back();
+  CHECK(Near(corrected.state.east, 2.0));
+  CHECK(Near(corrected.state.v, 4.0));
+  CHECK(Near(corrected.accel_bias, -4.0));
+  CHECK(Near(corrected.gyro_bias, 0.0));
+  CHECK(Near(corrected.std_east, std::sqrt(0.5)));
+}
+
+void TestFixCorrectsGyroBias() {
+  const std::array imu{PlanarImu{.t = 0.0}, PlanarImu{.t = 1.0}};
+  const std::array gnss{GnssFix{.t = 1.0, .east = 2.0, .north = 2.0}};
+  EkfConfig config = kCertain;
+  config.initial_state.v = 2.0;
+  config.initial_gyro_bias_std = 1.0;
+  const auto estimates = RunEkf(imu, gnss, config);
+  if (!CHECK(estimates.size() == imu.size())) {
+    return;
+  }
+  // Over 2 m eastwards a bias b turns the car by -b and moves it north by
+  // -b, so the position variance is again that of the fix.
+  const EkfEstimate& corrected = estimates.back();
+  CHECK(Near(corrected.state.east, 2.0));
+  CHECK(Near(corrected.state.north, 1.0));
+  CHECK(Near(corrected.state.yaw, 1.0));
+  CHECK(Near(corrected.gyro_bias, -1.0));
+  CHECK(Near(corrected.accel_bias, 0.0));
+  CHECK(Near(corrected.std_north, std::sqrt(0.5)));
+}
+
+void TestBiasWalkCovariance() {
+  const std::array imu{PlanarImu{.t = 0.0}, PlanarImu{.t = 2.0},
+                       PlanarImu{.t = 3.0}};
+  EkfConfig config = kCertain;
+  config.accel_bias_walk = 0.5;
+  const auto estimates = RunEkf(imu, {}, config);
+  if (!CHECK(estimates.size() == imu.size())) {
+    return;
+  }
+  // The walk reaches the position one step later: after 2 s the bias has
+  // variance 0.5^2 * 2, and the next second scales it by dt^2 / 2.
+  CHECK(Near(estimates[1].std_east, 0.0));
+  CHECK(Near(estimates[2].std_east, 0.5 * std::sqrt(0.5)));
+  CHECK(Near(estimates[2].std_north, 0.0));
+}
+
+// The default noise is not tuned: it follows from the synthetic IMU.
+void TestDefaultNoiseComesFromTheSensor() {
+  const SyntheticConfig sensor;
+  const EkfConfig config;
+  const double root_dt = std::sqrt(sensor.imu_dt);
+  CHECK(Near(config.accel_noise_density, sensor.accel_noise * root_dt));
+  CHECK(Near(config.gyro_noise_density, sensor.gyro_noise * root_dt));
+  CHECK(config.initial_accel_bias_std == sensor.accel_bias);
+  CHECK(config.initial_gyro_bias_std == sensor.gyro_bias);
+  CHECK(config.gnss_position_std == sensor.gnss_noise);
 }
 
 void TestSubnormalInnovation() {
@@ -208,8 +328,12 @@ void TestGainOverflowWithFiniteCorrection() {
       .initial_position_std = 0.0,
       .initial_yaw_std = 0.0,
       .initial_speed_std = kSpeedStd,
+      .initial_accel_bias_std = 0.0,
+      .initial_gyro_bias_std = 0.0,
       .accel_noise_density = 0.0,
       .gyro_noise_density = 0.0,
+      .accel_bias_walk = 0.0,
+      .gyro_bias_walk = 0.0,
       .gnss_position_std = kGnssStd,
   };
   const double position_std = kTime * kSpeedStd;
@@ -252,8 +376,12 @@ void TestNearlySingularInnovation() {
       .initial_position_std = 0.0,
       .initial_yaw_std = 0.0,
       .initial_speed_std = 2.0,
+      .initial_accel_bias_std = 0.0,
+      .initial_gyro_bias_std = 0.0,
       .accel_noise_density = 0.0,
       .gyro_noise_density = 0.0,
+      .accel_bias_walk = 0.0,
+      .gyro_bias_walk = 0.0,
       .gnss_position_std = 1e-9,
   };
   const auto estimates = RunEkf(imu, gnss, config);
@@ -286,8 +414,12 @@ void TestCrossTrackFixesWithRankOneCovariance() {
         .initial_position_std = 0.0,
         .initial_yaw_std = 0.0,
         .initial_speed_std = 2.0,
+        .initial_accel_bias_std = 0.0,
+        .initial_gyro_bias_std = 0.0,
         .accel_noise_density = 0.0,
         .gyro_noise_density = 0.0,
+        .accel_bias_walk = 0.0,
+        .gyro_bias_walk = 0.0,
         .gnss_position_std = 1e-9,
     };
     const auto estimates = RunEkf(imu, gnss, config);
@@ -334,6 +466,20 @@ void TestInvalidInputs() {
   }));
   CHECK(Throws<std::invalid_argument>(
       [&] { RunEkf(imu, {}, {.initial_state = {.v = kNan}}); }));
+  CHECK(Throws<std::invalid_argument>(
+      [&] { RunEkf(imu, {}, {.initial_accel_bias = kNan}); }));
+  CHECK(Throws<std::invalid_argument>(
+      [&] { RunEkf(imu, {}, {.initial_gyro_bias = kNan}); }));
+  CHECK(Throws<std::invalid_argument>(
+      [&] { RunEkf(imu, {}, {.initial_accel_bias_std = -1.0}); }));
+  CHECK(Throws<std::invalid_argument>(
+      [&] { RunEkf(imu, {}, {.initial_gyro_bias_std = -1.0}); }));
+  CHECK(Throws<std::invalid_argument>(
+      [&] { RunEkf(imu, {}, {.accel_bias_walk = -1.0}); }));
+  CHECK(Throws<std::invalid_argument>(
+      [&] { RunEkf(imu, {}, {.gyro_bias_walk = -1.0}); }));
+  CHECK(Throws<std::invalid_argument>(
+      [&] { RunEkfDynamic(imu, {}, {.state_size = 4}); }));
 }
 
 void TestNumericalFailures() {
@@ -442,6 +588,37 @@ void TestSyntheticOutage() {
             << uncorrected_error << '\n';
 }
 
+// The static and the dynamic filter share their algorithm, so they agree on
+// every field of every step.
+void TestDynamicFilterAgrees() {
+  for (const std::uint64_t seed : {1U, 2U, 3U}) {
+    SyntheticConfig sensor;
+    sensor.seed = seed;
+    const auto drive = GenerateScenario(DemoDrive(), sensor);
+    if (!drive) {
+      throw std::runtime_error("Could not generate the synthetic drive");
+    }
+    const auto fixed = RunEkf(drive->imu, drive->gnss);
+    const auto dynamic = RunEkfDynamic(drive->imu, drive->gnss);
+    if (!CHECK(fixed.size() == dynamic.size())) {
+      return;
+    }
+    bool same = true;
+    for (std::size_t i = 0; i < fixed.size(); ++i) {
+      const EkfEstimate& a = fixed[i];
+      const EkfEstimate& b = dynamic[i];
+      same = same && a.t == b.t && a.updated == b.updated &&
+             Near(a.state.east, b.state.east) &&
+             Near(a.state.north, b.state.north) &&
+             Near(a.state.yaw, b.state.yaw) && Near(a.state.v, b.state.v) &&
+             Near(a.accel_bias, b.accel_bias) &&
+             Near(a.gyro_bias, b.gyro_bias) &&
+             Near(a.std_east, b.std_east) && Near(a.std_north, b.std_north);
+    }
+    CHECK(same);
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -451,6 +628,11 @@ int main() {
   TestFixOnFirstStep();
   TestAccelerationNoiseCovariance();
   TestFixCorrectsYawAndSpeed();
+  TestKnownBiasIsSubtracted();
+  TestFixCorrectsAccelBias();
+  TestFixCorrectsGyroBias();
+  TestBiasWalkCovariance();
+  TestDefaultNoiseComesFromTheSensor();
   TestSubnormalInnovation();
   TestGainOverflowWithFiniteCorrection();
   TestGainUnderflowWithFiniteCorrection();
@@ -459,5 +641,6 @@ int main() {
   TestInvalidInputs();
   TestNumericalFailures();
   TestSyntheticOutage();
+  TestDynamicFilterAgrees();
   return failure_count == 0 ? 0 : 1;
 }

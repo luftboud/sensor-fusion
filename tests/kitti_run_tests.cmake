@@ -171,12 +171,16 @@ expect_json(3 gnss full_fixes)
 expect_json(2 gnss outage_fixes)
 expect_text("    \"outage_start_s\": 0.125,")
 expect_text("    \"outage_length_s\": 0.125")
-# The EkfConfig defaults, under the names of the flags.
+# The parameters of ref_ekf.py, under the names of the flags.
 expect_text("    \"initial_position_std\": 2,")
 expect_text("    \"initial_yaw_std\": 0.2,")
 expect_text("    \"initial_speed_std\": 1,")
+expect_text("    \"initial_accel_bias_std\": 0,")
+expect_text("    \"initial_gyro_bias_std\": 0,")
 expect_text("    \"accel_noise_density\": 0.3,")
 expect_text("    \"gyro_noise_density\": 0.03,")
+expect_text("    \"accel_bias_walk\": 0,")
+expect_text("    \"gyro_bias_walk\": 0,")
 expect_text("    \"gnss_position_std\": 2")
 # The first fix after the window is at 0.35 s, consumed on the step at
 # 0.4 s, so the step before it is at 0.3 s: 300000000 ns * 1e-9.
