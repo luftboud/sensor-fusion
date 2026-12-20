@@ -8,7 +8,7 @@ Success criteria of [docs/project.md](../project.md), measured by `tools/report.
 
 | Key | Value |
 | --- | --- |
-| commit | 5e7dc2b (uncommitted changes) |
+| commit | d1127f5 (uncommitted changes) |
 | branch | dvlad/feat/parallel-ekf |
 | date | 2026-12-20 |
 | platform | Linux 7.0.0-44-generic x86_64 |
@@ -28,7 +28,7 @@ Success criteria of [docs/project.md](../project.md), measured by `tools/report.
 | 2 | >= 30% below raw GNSS | median 67.7%, min 56.0%, max 74.9%, 20/20 seeds | met | accuracy.json | synthetic drive, known start, every seed must meet the target |
 | 3 | >= 3x at reacquisition | median 7.23x, min 3.59x, max 22.26x, 20/20 seeds | met | accuracy.json | synthetic drive, known start, every seed must meet the target |
 | 4 | 3 optimizations; no hot-path alloc | n/a | **not measured** | - | benchmarks are not implemented yet |
-| 5 | >= 70% of the hardware ceiling; vs Eigen | min 79.4% of the ceiling at 32 workers | **partial** | batch_scaling.json | 16.02x of a 20.17x ceiling with 32 workers; raw efficiency min 50.1% at 32 workers; per core class alone: performance 1.00 per core (measured 0.97 on CPU 0) and +0.40 per SMT sibling, efficiency 0.56 per core; 30.36 CPUs busy with 32 workers; 13th Gen Intel(R) Core(TM) i9-13980HX (linux x86_64): 8 performance (16 logical, up to 5.6 GHz) + 16 efficiency (up to 4.0 GHz) cores (32 logical CPUs), SMT; other processes kept 0.24 of 32 CPUs busy before the runs and 0.24 after, below the 0.5 limit; Eigen comparison pending |
+| 5 | >= 70% of the hardware ceiling; vs Eigen | min 80.2% of the ceiling at 32 workers | **partial** | batch_scaling.json | 16.12x of a 20.10x ceiling with 32 workers; raw efficiency min 50.4% at 32 workers; per core class alone: performance 1.00 per core (measured 0.98 on CPU 0) and +0.38 per SMT sibling, efficiency 0.57 per core; 30.42 CPUs busy with 32 workers; 13th Gen Intel(R) Core(TM) i9-13980HX (linux x86_64): 8 performance (16 logical, up to 5.6 GHz) + 16 efficiency (up to 4.0 GHz) cores (32 logical CPUs), SMT; other processes kept 0.23 of 32 CPUs busy before the runs and 0.23 after, below the 0.5 limit; Eigen comparison pending |
 | 6 | NMEA rejects corrupt; tests pass; >= 95% lines and branches | nmea_tests passed; 15/15 tests pass; lines 94.1% (382/406); branches 89.6% (199/222) | **not met** | ctest.xml, nmea_coverage.json | llvm-cov of include/sensor_fusion/io/nmea/ under nmea_tests; below target: lines, branches |
 | 7 | docs, CLI, 3-trajectory figure, report | 2/3 parts | **partial** | files | missing: CLI apps/cli/main.cpp; optimization and Eigen measurements pending |
 
@@ -40,15 +40,15 @@ Static EKF on 512 seeded demo drives with 6501 IMU steps each. Times are medians
 
 | Workers | Wall time, s | Speedup | Efficiency | CPUs busy | Ceiling | Of ceiling |
 | --- | --- | --- | --- | --- | --- | --- |
-| 1 | 2.2542 | 1.00x | 100.0% | 1.00 | 1.00x | 100.0% |
-| 2 | 1.1458 | 1.97x | 98.4% | 2.00 | 2.00x | 98.4% |
-| 4 | 0.6063 | 3.72x | 93.0% | 3.99 | 4.00x | 93.0% |
-| 8 | 0.3327 | 6.77x | 84.7% | 7.94 | 8.00x | 84.7% |
-| 16 | 0.2051 | 10.99x | 68.7% | 15.65 | 12.49x | 88.0% |
-| 24 | 0.1610 | 14.00x | 58.3% | 23.17 | 16.98x | 82.5% |
-| 32 | 0.1407 | 16.02x | 50.1% | 30.36 | 20.17x | 79.4% |
+| 1 | 2.2656 | 1.00x | 100.0% | 1.00 | 1.00x | 100.0% |
+| 2 | 1.1451 | 1.98x | 98.9% | 2.00 | 2.00x | 98.9% |
+| 4 | 0.6020 | 3.76x | 94.1% | 3.99 | 4.00x | 94.1% |
+| 8 | 0.3344 | 6.77x | 84.7% | 7.93 | 8.00x | 84.7% |
+| 16 | 0.2045 | 11.08x | 69.2% | 15.74 | 12.55x | 88.3% |
+| 24 | 0.1593 | 14.22x | 59.3% | 23.38 | 17.09x | 83.2% |
+| 32 | 0.1405 | 16.12x | 50.4% | 30.42 | 20.10x | 80.2% |
 
-Machine: 13th Gen Intel(R) Core(TM) i9-13980HX (linux x86_64): 8 performance (16 logical, up to 5.6 GHz) + 16 efficiency (up to 4.0 GHz) cores (32 logical CPUs), SMT. Ceiling: each core class was measured alone on 32 drives, performance 1.00 per core (measured 0.97 on CPU 0) and +0.40 per SMT sibling, efficiency 0.56 per core. The ceiling for N workers is the sum of the N fastest CPU rates, relative to one unrestricted worker; see [batch-scaling.md](../batch-scaling.md). Other processes kept 0.24 of 32 CPUs busy before the runs and 0.24 after, below the 0.5 limit. The scheduler chooses which CPUs execute the workers. CPUs busy is process CPU time divided by wall time for the median run. A value below the worker count indicates time spent waiting or off CPU. If workers stay busy as efficiency drops, each CPU-second produces less work than in the baseline. Core speeds and contention for shared resources can affect that throughput. These timings do not isolate those costs.
+Machine: 13th Gen Intel(R) Core(TM) i9-13980HX (linux x86_64): 8 performance (16 logical, up to 5.6 GHz) + 16 efficiency (up to 4.0 GHz) cores (32 logical CPUs), SMT. Ceiling: each core class was measured alone on 32 drives, performance 1.00 per core (measured 0.98 on CPU 0) and +0.38 per SMT sibling, efficiency 0.57 per core. The ceiling for N workers is the sum of the N fastest CPU rates, relative to one unrestricted worker; see [batch-scaling.md](../batch-scaling.md). Other processes kept 0.23 of 32 CPUs busy before the runs and 0.23 after, below the 0.5 limit. The scheduler chooses which CPUs execute the workers. CPUs busy is process CPU time divided by wall time for the median run. A value below the worker count indicates time spent waiting or off CPU. If workers stay busy as efficiency drops, each CPU-second produces less work than in the baseline. Core speeds and contention for shared resources can affect that throughput. These timings do not isolate those costs.
 
 ## Tests
 
