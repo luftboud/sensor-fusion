@@ -393,6 +393,10 @@ def run_at(scaling, workers):
     return next((run for run in scaling["runs"] if run["workers"] == workers), None)
 
 
+def gigahertz(mhz):
+    return f"{mhz / 1000:.1f} GHz"
+
+
 def machine_text(machine):
     """Describes the CPU from the machine object of batch_scaling.json."""
     logical = machine["logical_cpus"]
@@ -405,12 +409,19 @@ def machine_text(machine):
     elif len(classes) == 1:
         physical = classes[0]["physical"]
         text = f"{physical} physical cores, {logical} logical CPUs"
+        if classes[0].get("max_mhz"):
+            text += f", up to {gigahertz(classes[0]['max_mhz'])}"
     else:
-        text = " + ".join(
-            f"{group['physical']} {group['kind']}"
-            + (f" ({group['logical']} logical)"
-               if group["logical"] != group["physical"] else "")
-            for group in classes) + f" cores ({logical} logical CPUs)"
+        def group_text(group):
+            details = []
+            if group["logical"] != group["physical"]:
+                details.append(f"{group['logical']} logical")
+            if group.get("max_mhz"):
+                details.append(f"up to {gigahertz(group['max_mhz'])}")
+            return (f"{group['physical']} {group['kind']}"
+                    + (f" ({', '.join(details)})" if details else ""))
+        text = (" + ".join(group_text(group) for group in classes)
+                + f" cores ({logical} logical CPUs)")
     if machine.get("smt") is True:
         text += ", SMT"
     elif machine.get("smt") is False:
