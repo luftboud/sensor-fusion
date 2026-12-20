@@ -380,7 +380,7 @@ def criterion_from_accuracy(identifier, accuracy, targets, constant, shown,
                          f"targets.h has {bound}; rebuild accuracy")
     status = MET if entry.get("verdict") == "met" else NOT_MET
     return Criterion(identifier, target, measured, status, source,
-                     "synthetic drive, every seed must meet the target")
+                     "synthetic drive, known start, every seed must meet the target")
 
 
 def criterion_6(tests, coverage, coverage_reason, targets):

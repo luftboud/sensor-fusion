@@ -249,6 +249,18 @@ std::optional<std::vector<EkfEstimate>> RunFilter(
   }
 }
 
+// The filter parameters of every run. MeasureSeed() starts each run exactly at
+// the reference, the IMU-only run too. The filter is told so: with the default
+// deviations it would spend the first fixes on a start error that is not
+// there, while the run it is compared with keeps the exact start.
+EkfConfig KnownStartConfig() {
+  return {
+      .initial_position_std = 0.0,
+      .initial_yaw_std = 0.0,
+      .initial_speed_std = 0.0,
+  };
+}
+
 // Measures one seed. Both criteria use the same noise, so the only change
 // between the drives is the outage.
 std::optional<SeedRun> MeasureSeed(std::uint64_t seed,
@@ -283,7 +295,7 @@ std::optional<SeedRun> MeasureSeed(std::uint64_t seed,
     return std::nullopt;
   }
 
-  // Both filters start where the drive starts, as kitti_run does.
+  // Every run starts where the drive starts, as kitti_run does.
   EkfConfig ekf = ekf_base;
   ekf.initial_state = clear->reference.front().state;
   const TimeWindow window = {
@@ -475,10 +487,18 @@ std::string AccuracyJson(const std::vector<SeedRun>& runs,
   AppendJsonNumber(ekf.initial_yaw_std, text);
   text += ", \"initial_speed_std\": ";
   AppendJsonNumber(ekf.initial_speed_std, text);
+  text += ", \"initial_accel_bias_std\": ";
+  AppendJsonNumber(ekf.initial_accel_bias_std, text);
+  text += ", \"initial_gyro_bias_std\": ";
+  AppendJsonNumber(ekf.initial_gyro_bias_std, text);
   text += ", \"accel_noise_density\": ";
   AppendJsonNumber(ekf.accel_noise_density, text);
   text += ", \"gyro_noise_density\": ";
   AppendJsonNumber(ekf.gyro_noise_density, text);
+  text += ", \"accel_bias_walk\": ";
+  AppendJsonNumber(ekf.accel_bias_walk, text);
+  text += ", \"gyro_bias_walk\": ";
+  AppendJsonNumber(ekf.gyro_bias_walk, text);
   text += ", \"gnss_position_std\": ";
   AppendJsonNumber(ekf.gnss_position_std, text);
   text += "},\n";
@@ -523,7 +543,7 @@ std::string AccuracyJson(const std::vector<SeedRun>& runs,
 
 int Run(const Options& options) {
   const SyntheticConfig base;
-  const EkfConfig ekf;
+  const EkfConfig ekf = KnownStartConfig();
   std::vector<SeedRun> runs;
   runs.reserve(options.seeds);
   for (std::size_t seed = 1; seed <= options.seeds; ++seed) {

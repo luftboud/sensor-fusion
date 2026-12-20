@@ -68,6 +68,14 @@ if(NOT run_count EQUAL 2)
   fail("${run_count} runs, expected 2")
 endif()
 
+# The filter starts at the reference and is told that the start is exact.
+foreach(deviation initial_position_std initial_yaw_std initial_speed_std)
+  string(JSON value GET "${json}" ekf ${deviation})
+  if(NOT value EQUAL 0)
+    fail("${deviation} is ${value}, expected 0")
+  endif()
+endforeach()
+
 # The first seed has every value, so both criteria are measured.
 string(JSON reduction GET "${json}" runs 0 criterion2 reduction)
 if(NOT reduction MATCHES "^-?[0-9.]+(e[-+]?[0-9]+)?$")
