@@ -73,6 +73,11 @@ add_executable(alloc_tests tests/alloc_tests.cpp)
 target_link_libraries(alloc_tests PRIVATE sensor_fusion)
 add_test(NAME alloc_tests COMMAND alloc_tests)
 
+add_executable(machine_info_tests tests/machine_info_tests.cpp)
+target_include_directories(machine_info_tests PRIVATE apps/report)
+target_link_libraries(machine_info_tests PRIVATE sensor_fusion)
+add_test(NAME machine_info_tests COMMAND machine_info_tests)
+
 # Reports
 add_executable(batch_scaling apps/report/batch_scaling.cpp)
 target_link_libraries(batch_scaling PRIVATE sensor_fusion)

@@ -14,7 +14,6 @@
 #include <limits>
 #include <optional>
 #include <ostream>
-#include <set>
 #include <span>
 #include <sstream>
 #include <stdexcept>
@@ -129,30 +128,6 @@ Timing MeasureMedian(std::span<const Scenario> drives, std::size_t workers) {
   return samples.at(samples.size() / 2);
 }
 
-// Powers of two up to the usable CPU count, plus the boundaries between core
-// kinds: the fastest class's physical cores, all physical cores, all logical
-// CPUs and the usable CPUs. Efficiency usually drops at one of these.
-std::vector<std::size_t> WorkerCounts(const MachineInfo& machine) {
-  const std::size_t usable = machine.usable_cpus;
-  std::set<std::size_t> counts{1, usable};
-  for (std::size_t count = 2; count < usable; count *= 2) {
-    counts.insert(count);
-  }
-  std::size_t physical = 0;
-  for (const CoreClass& group : machine.core_classes) {
-    physical += group.physical;
-  }
-  if (!machine.core_classes.empty()) {
-    counts.insert(machine.core_classes.front().physical);
-    counts.insert(physical);
-  }
-  counts.insert(machine.logical_cpus);
-  std::erase_if(counts, [usable](std::size_t count) {
-    return count == 0 || count > usable;
-  });
-  return {counts.begin(), counts.end()};
-}
-
 // Writes text as a JSON string literal.
 void WriteJsonString(std::ostream& out, std::string_view text) {
   out << '"';
@@ -252,7 +227,7 @@ void Run(const std::filesystem::path& out_dir) {
     drives.push_back(std::move(*drive));
   }
 
-  const auto counts = WorkerCounts(machine);
+  const auto counts = ScalingWorkerCounts(machine);
   Load load;
   load.before_busy_cpus = SampleBusyCpus(machine.logical_cpus, kLoadWindow);
   WarnAboutLoad(load.before_busy_cpus, "before", machine.logical_cpus, load);
