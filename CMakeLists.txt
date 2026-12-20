@@ -98,3 +98,43 @@ add_test(NAME accuracy_tests
         -DACCURACY=$<TARGET_FILE:accuracy>
         -DWORK=${CMAKE_CURRENT_BINARY_DIR}/accuracy_tests
         -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/accuracy_tests.cmake)
+
+# Benchmarks: criterion 4. Meaningful only in a Release build;
+# tools/report.py builds them in <build>/bench with CMAKE_BUILD_TYPE=Release. ekf_bench uses the SIMD path of include/matrix.
+# ekf_bench_scalar is the same source with MATRIX_USE_SIMD=0 and the
+# compiler's auto-vectorization off, so neither hand-written nor generated
+# vector code is left in it.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    set(SENSOR_FUSION_NO_VECTORIZE -fno-tree-vectorize)
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    set(SENSOR_FUSION_NO_VECTORIZE -fno-vectorize -fno-slp-vectorize)
+else()
+    set(SENSOR_FUSION_NO_VECTORIZE "")
+endif()
+string(TOUPPER "${CMAKE_BUILD_TYPE}" SENSOR_FUSION_BENCH_CONFIG)
+string(STRIP "${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_${SENSOR_FUSION_BENCH_CONFIG}}"
+    SENSOR_FUSION_BENCH_FLAGS)
+
+function(sensor_fusion_add_bench name use_simd)
+    add_executable(${name} benchmarks/ekf_bench.cpp)
+    target_include_directories(${name} PRIVATE apps/report benchmarks)
+    target_link_libraries(${name} PRIVATE sensor_fusion)
+    set(flags "${SENSOR_FUSION_BENCH_FLAGS}")
+    set(autovectorize 1)
+    if(NOT use_simd)
+        target_compile_options(${name} PRIVATE ${SENSOR_FUSION_NO_VECTORIZE})
+        list(JOIN SENSOR_FUSION_NO_VECTORIZE " " extra)
+        string(STRIP "${flags} ${extra}" flags)
+        if(SENSOR_FUSION_NO_VECTORIZE)
+            set(autovectorize 0)
+        endif()
+    endif()
+    target_compile_definitions(${name} PRIVATE
+        MATRIX_USE_SIMD=${use_simd}
+        SF_BENCH_AUTOVECTORIZE=${autovectorize}
+        "SF_BENCH_BUILD_TYPE=\"${CMAKE_BUILD_TYPE}\""
+        "SF_BENCH_CXX_FLAGS=\"${flags}\"")
+endfunction()
+
+sensor_fusion_add_bench(ekf_bench 1)
+sensor_fusion_add_bench(ekf_bench_scalar 0)
