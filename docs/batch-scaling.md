@@ -86,18 +86,30 @@ The same program, limited to some of the CPUs with `taskset`. It reads the affin
 
 If the performance cores with SMT and the efficiency cores each reached their own best rate at the same time, 32 workers would give `9.60 + 8.94 = 18.5` times one worker, a raw efficiency of **58%**. 70% raw efficiency is out of reach on this CPU with every core busy, whatever the code. That is why the criterion uses the share of the ceiling.
 
-### Share of the ceiling, estimated
+### Share of the ceiling
 
-These runs were made before `batch_scaling` measured the ceiling itself, so the rates below come from them: a performance core 1.00, an efficiency core 0.56 (7.87 ms against 4.39 ms per drive), an SMT sibling about 0.30 (`(9.60 - 7.23) / 8`, measured with all 8 cores busy, so probably a little low). The report has the measured values.
+A later run of `batch_scaling` on the same machine, with the ceiling measured (load 0.0, 512 drives, class runs on 32 drives):
+
+| Class | One worker pinned | Rate | SMT sibling |
+| --- | --- | --- | --- |
+| performance (CPU 0) | 4.50 ms per drive | 1.00 (measured 0.97) | +0.43 (CPUs 0 and 1) |
+| efficiency (CPU 16) | 7.82 ms per drive | 0.56 | none |
 
 | Workers | Speedup | Ceiling | Share of the ceiling | Raw efficiency |
 | --- | --- | --- | --- | --- |
-| 8 | 6.73x | 8.00x | 84.2% | 84.2% |
-| 16 | 10.89x | 12.48x | 87.2% | 68.0% |
-| 24 | 13.71x | 16.97x | 80.8% | 57.1% |
-| 32 | 16.60x | 19.37x | 85.7% | 51.9% |
+| 2 | 1.98x | 2.00x | 98.8% | 98.8% |
+| 4 | 3.69x | 4.00x | 92.2% | 92.2% |
+| 8 | 6.82x | 8.00x | 85.2% | 85.2% |
+| 16 | 11.22x | 12.46x | 90.1% | 70.1% |
+| 24 | 14.30x | 16.91x | 84.6% | 59.6% |
+| 32 | 16.92x | 20.38x | 83.0% | 52.9% |
 
-The lowest share is about **81% at 24 workers**, above 70%: the criterion would be met, apart from the comparison with Eigen. The 19% that is missing is not waiting, since CPUs busy stays close to the worker count. It is most likely the shared power budget and the lower all-core clock, which the ceiling leaves to the code. The clocks under load were not measured, so that part is not proven.
+The lowest share is **83.0% at 32 workers**, above 70%: the criterion is met, apart from the comparison with Eigen. The missing 15–17% at 8 workers and above is not waiting, since CPUs busy stays close to the worker count. It is most likely the shared power budget and the lower all-core clock, which the ceiling leaves to the code:
+
+- One pinned performance core is 3% slower than the unrestricted baseline, which the scheduler can put on the fastest of them (5.6 GHz against 5.4 GHz for the others). The rate is capped at 1, so that 3% also counts against the code.
+- The SMT sibling adds 0.43 on one core alone, against about 0.30 when all 8 performance cores are busy (the `taskset` runs above). The ceiling takes the higher value.
+
+The clocks under load were not measured, so that part is not proven.
 
 ## Repeating the per-core runs
 
