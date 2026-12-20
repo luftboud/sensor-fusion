@@ -1,4 +1,6 @@
-// Measures strong scaling of RunEkfBatch on a fixed set of synthetic drives.
+// Measures strong scaling of RunEkfBatch on a fixed set of synthetic drives,
+// and the hardware ceiling of criterion 5: each core class alone, pinned with
+// CPU affinity where the system has it. See docs/batch-scaling.md.
 // Usage: batch_scaling [--out DIR]
 
 #include <algorithm>
@@ -11,18 +13,23 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <optional>
 #include <ostream>
+#include <set>
 #include <span>
 #include <sstream>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
+#include "cpu_affinity.h"
 #include "cpu_load.h"
 #include "machine_info.h"
+#include "scaling_ceiling.h"
 #include "sensor_fusion/ekf/ekf_batch.h"
 #include "sensor_fusion/ekf/scenario.h"
 #include "sensor_fusion/sim/synthetic_drive.h"
@@ -55,6 +62,8 @@ constexpr std::chrono::milliseconds kLoadWindow{1000};
 // Warn when other processes keep at least this many CPUs busy. Half a CPU
 // already slows the run that uses every CPU, whatever the CPU count.
 constexpr double kLoadLimitCpus = 0.5;
+// Drives per run when one core class is measured alone. A rate needs no more.
+constexpr std::size_t kCeilingDrives = 32;
 
 struct Load {
   std::optional<double> before_busy_cpus;
@@ -65,6 +74,26 @@ struct Load {
 struct Timing {
   double seconds = 0.0;
   std::optional<double> busy_workers;
+};
+
+// One core class measured alone. Rates are drives per second relative to the
+// baseline, one worker with no restriction.
+struct ClassMeasurement {
+  ClassRate rate;
+  std::size_t cores = 0;  // usable physical cores
+  std::size_t cpus = 0;   // usable logical CPUs
+  int solo_cpu = -1;
+  double solo_seconds = 0.0;
+  double solo_rate = 0.0;      // as measured, before the cap
+  std::vector<int> pair_cpus;  // the CPUs of one core; empty without SMT
+  std::optional<double> pair_seconds;
+};
+
+struct Ceiling {
+  std::vector<ClassMeasurement> classes;
+  // Why there is no ceiling. Empty when it was measured.
+  std::string reason;
+  std::size_t drives = 0;
 };
 
 // User plus system CPU time of the whole process, summed over all its
@@ -132,6 +161,126 @@ Timing MeasureMedian(std::span<const Scenario> drives, std::size_t workers) {
   return samples.at(samples.size() / 2);
 }
 
+// The usable CPUs of one class, core by core. cores stays 0 when none is usable.
+ClassMeasurement UsableCpus(const CoreClass& group, const std::set<int>& usable) {
+  ClassMeasurement measured;
+  measured.rate.kind = group.kind;
+  for (const std::vector<int>& core : group.cores) {
+    std::vector<int> cpus;
+    std::ranges::copy_if(core, std::back_inserter(cpus),
+                         [&usable](int cpu) { return usable.contains(cpu); });
+    if (cpus.empty()) {
+      continue;
+    }
+    measured.rate.core_cpus.push_back(cpus.size());
+    ++measured.cores;
+    measured.cpus += cpus.size();
+    if (measured.solo_cpu < 0) {
+      measured.solo_cpu = cpus.front();
+    }
+    if (measured.pair_cpus.empty() && cpus.size() > 1) {
+      measured.pair_cpus = cpus;
+    }
+  }
+  return measured;
+}
+
+// Times one worker on solo_cpu and, with SMT, one worker per CPU of pair_cpus.
+// Returns why it failed, or an empty string.
+std::string TimeClass(ClassMeasurement& measured, std::span<const Scenario> drives,
+                      double baseline_rate, bool fastest) {
+  const auto rate = [&](double seconds) {
+    return static_cast<double>(drives.size()) / seconds / baseline_rate;
+  };
+  {
+    const std::array solo{measured.solo_cpu};
+    const ScopedCpuAffinity pinned(solo);
+    if (!pinned.ok()) {
+      return "cannot restrict the process to CPU " + std::to_string(measured.solo_cpu);
+    }
+    measured.solo_seconds = MeasureMedian(drives, 1).seconds;
+  }
+  measured.solo_rate = rate(measured.solo_seconds);
+  measured.rate.core_rate = fastest ? 1.0 : std::min(1.0, measured.solo_rate);
+  if (measured.pair_cpus.empty()) {
+    return {};
+  }
+  const ScopedCpuAffinity pinned(measured.pair_cpus);
+  if (!pinned.ok()) {
+    return "cannot restrict the process to the CPUs of one core";
+  }
+  measured.pair_seconds = MeasureMedian(drives, measured.pair_cpus.size()).seconds;
+  const double added = rate(*measured.pair_seconds) - measured.solo_rate;
+  measured.rate.sibling_rate = std::clamp(
+      added / static_cast<double>(measured.pair_cpus.size() - 1), 0.0, 1.0);
+  return {};
+}
+
+// Why the ceiling cannot be measured on this machine, or an empty string.
+std::string CeilingUnavailable(const MachineInfo& machine,
+                               const std::optional<std::vector<int>>& allowed) {
+  if (!kCpuAffinitySupported) {
+    return machine.os == "macos"
+               ? "ceiling needs CPU affinity, not available on macOS"
+               : "ceiling needs CPU affinity, not available on this system";
+  }
+  if (!allowed.has_value() || allowed->empty()) {
+    return "cannot read the CPU affinity of this process";
+  }
+  const bool numbered =
+      !machine.core_classes.empty() &&
+      std::ranges::all_of(machine.core_classes, [](const CoreClass& group) {
+        return !group.cores.empty();
+      });
+  if (!numbered) {
+    return "ceiling needs the CPU numbers of each core, unknown on this system";
+  }
+  return {};
+}
+
+// Measures every core class alone: one worker pinned to one of its CPUs, and,
+// with SMT, one worker per CPU of a single core. The fastest class counts as
+// exactly the baseline, which is one unrestricted worker and so already runs
+// on the fastest CPU; the others are capped at it. Every CPU rate is then at
+// most 1, so the ceiling never exceeds the worker count.
+Ceiling MeasureCeiling(const MachineInfo& machine, std::span<const Scenario> drives,
+                       double baseline_rate) {
+  Ceiling ceiling;
+  const std::span<const Scenario> subset =
+      drives.first(std::min(kCeilingDrives, drives.size()));
+  ceiling.drives = subset.size();
+  const auto allowed = AllowedCpus();
+  ceiling.reason = CeilingUnavailable(machine, allowed);
+  if (!ceiling.reason.empty()) {
+    return ceiling;
+  }
+  const std::set<int> usable(allowed->begin(), allowed->end());
+  for (const CoreClass& group : machine.core_classes) {
+    ClassMeasurement measured = UsableCpus(group, usable);
+    if (measured.cores == 0) {
+      continue;  // No CPU of this class is usable.
+    }
+    ceiling.reason = TimeClass(measured, subset, baseline_rate, ceiling.classes.empty());
+    if (!ceiling.reason.empty()) {
+      ceiling.classes.clear();
+      return ceiling;
+    }
+    ceiling.classes.push_back(std::move(measured));
+  }
+  if (ceiling.classes.empty()) {
+    ceiling.reason = "no core class has a usable CPU";
+  }
+  return ceiling;
+}
+
+std::vector<ClassRate> CeilingRates(const Ceiling& ceiling) {
+  std::vector<ClassRate> rates;
+  for (const ClassMeasurement& measured : ceiling.classes) {
+    rates.push_back(measured.rate);
+  }
+  return rates;
+}
+
 // Writes text as a JSON string literal.
 void WriteJsonString(std::ostream& out, std::string_view text) {
   out << '"';
@@ -186,6 +335,40 @@ void WriteMachine(std::ostream& out, const MachineInfo& machine) {
     out << "}";
   }
   out << (machine.core_classes.empty() ? "]\n  },\n" : "\n    ]\n  },\n");
+}
+
+void WriteCpuList(std::ostream& out, std::span<const int> cpus) {
+  out << '[';
+  for (std::size_t i = 0; i < cpus.size(); ++i) {
+    out << (i == 0 ? "" : ", ") << cpus[i];
+  }
+  out << ']';
+}
+
+void WriteCeiling(std::ostream& out, const Ceiling& ceiling) {
+  out << R"(  "ceiling": {"measured": )" << (ceiling.reason.empty() ? "true" : "false")
+      << R"(, "reason": )";
+  if (ceiling.reason.empty()) {
+    out << "null";
+  } else {
+    WriteJsonString(out, ceiling.reason);
+  }
+  out << R"(, "drives": )" << ceiling.drives << R"(, "classes": [)";
+  for (std::size_t i = 0; i < ceiling.classes.size(); ++i) {
+    const ClassMeasurement& measured = ceiling.classes[i];
+    out << (i == 0 ? "\n" : ",\n") << R"(    {"kind": )";
+    WriteJsonString(out, measured.rate.kind);
+    out << R"(, "cores": )" << measured.cores << R"(, "cpus": )" << measured.cpus
+        << R"(, "solo_cpu": )" << measured.solo_cpu
+        << R"(, "solo_seconds": )" << measured.solo_seconds
+        << R"(, "solo_rate": )" << measured.solo_rate
+        << R"(, "core_rate": )" << measured.rate.core_rate << R"(, "pair_cpus": )";
+    WriteCpuList(out, measured.pair_cpus);
+    out << R"(, "pair_seconds": )";
+    WriteOptional(out, measured.pair_seconds);
+    out << R"(, "sibling_rate": )" << measured.rate.sibling_rate << '}';
+  }
+  out << (ceiling.classes.empty() ? "]},\n" : "\n  ]},\n");
 }
 
 void WriteLoad(std::ostream& out, const Load& load) {
@@ -243,6 +426,13 @@ void Run(const std::filesystem::path& out_dir) {
   for (const std::size_t workers : counts) {
     timings.push_back(MeasureMedian(drives, workers));
   }
+  const double baseline_rate =
+      static_cast<double>(drives.size()) / timings.front().seconds;
+  const Ceiling ceiling = MeasureCeiling(machine, drives, baseline_rate);
+  if (!ceiling.reason.empty()) {
+    std::cerr << "batch_scaling: no hardware ceiling: " << ceiling.reason << '\n';
+  }
+  const std::vector<ClassRate> rates = CeilingRates(ceiling);
   load.after_busy_cpus = SampleBusyCpus(machine.logical_cpus, kLoadWindow);
   WarnAboutLoad(load.after_busy_cpus, "after", machine.logical_cpus, load);
 
@@ -251,9 +441,10 @@ void Run(const std::filesystem::path& out_dir) {
   std::ofstream json(path);
   json.exceptions(std::ios::failbit | std::ios::badbit);
   json << std::setprecision(std::numeric_limits<double>::max_digits10)
-       << "{\n  \"schema\": 2,\n  \"producer\": \"batch_scaling\",\n";
+       << "{\n  \"schema\": 3,\n  \"producer\": \"batch_scaling\",\n";
   WriteMachine(json, machine);
   WriteLoad(json, load);
+  WriteCeiling(json, ceiling);
   json << "  \"available_workers\": " << machine.usable_cpus << ",\n"
        << "  \"drives\": " << drive_count << ",\n"
        << "  \"imu_steps_per_drive\": " << drives.front().imu.size() << ",\n"
@@ -268,6 +459,16 @@ void Run(const std::filesystem::path& out_dir) {
          << ", \"speedup\": " << speedup << ", \"efficiency\": " << efficiency
          << ", \"busy_workers\": ";
     WriteOptional(json, timing.busy_workers);
+    std::optional<double> ceiling_speedup;
+    std::optional<double> ceiling_efficiency;
+    if (ceiling.reason.empty()) {
+      ceiling_speedup = CeilingSpeedup(rates, workers);
+      ceiling_efficiency = speedup / *ceiling_speedup;
+    }
+    json << R"(, "ceiling_speedup": )";
+    WriteOptional(json, ceiling_speedup);
+    json << R"(, "ceiling_efficiency": )";
+    WriteOptional(json, ceiling_efficiency);
     json << (workers == counts.back() ? "}\n" : "},\n");
   }
   json << "  ]\n}\n";
