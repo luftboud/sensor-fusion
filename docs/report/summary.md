@@ -8,8 +8,8 @@ Success criteria of [docs/project.md](../project.md), measured by `tools/report.
 
 | Key | Value |
 | --- | --- |
-| commit | d1127f5 (uncommitted changes) |
-| branch | dvlad/feat/parallel-ekf |
+| commit | 755efde |
+| branch | luftboud/feat/benchmarking |
 | date | 2026-12-20 |
 | platform | Linux 7.0.0-44-generic x86_64 |
 | cpu | 13th Gen Intel(R) Core(TM) i9-13980HX |
@@ -27,12 +27,12 @@ Success criteria of [docs/project.md](../project.md), measured by `tools/report.
 | 1 | max \|own-filterpy\| <= 1e-09 | max 5.7e-14 | met | filterpy_compare.json | KITTI drive, both runs, position, yaw, speed and std; filterpy 2.0.0 |
 | 2 | >= 30% below raw GNSS | median 67.7%, min 56.0%, max 74.9%, 20/20 seeds | met | accuracy.json | synthetic drive, known start, every seed must meet the target |
 | 3 | >= 3x at reacquisition | median 7.23x, min 3.59x, max 22.26x, 20/20 seeds | met | accuracy.json | synthetic drive, known start, every seed must meet the target |
-| 4 | 3 optimizations; no hot-path alloc | n/a | **not measured** | - | benchmarks are not implemented yet |
-| 5 | >= 70% of the hardware ceiling; vs Eigen | min 80.2% of the ceiling at 32 workers | **partial** | batch_scaling.json | 16.12x of a 20.10x ceiling with 32 workers; raw efficiency min 50.4% at 32 workers; per core class alone: performance 1.00 per core (measured 0.98 on CPU 0) and +0.38 per SMT sibling, efficiency 0.57 per core; 30.42 CPUs busy with 32 workers; 13th Gen Intel(R) Core(TM) i9-13980HX (linux x86_64): 8 performance (16 logical, up to 5.6 GHz) + 16 efficiency (up to 4.0 GHz) cores (32 logical CPUs), SMT; other processes kept 0.23 of 32 CPUs busy before the runs and 0.23 after, below the 0.5 limit; Eigen comparison pending |
-| 6 | NMEA rejects corrupt; tests pass; >= 95% lines and branches | nmea_tests passed; 15/15 tests pass; lines 94.1% (382/406); branches 89.6% (199/222) | **not met** | ctest.xml, nmea_coverage.json | llvm-cov of include/sensor_fusion/io/nmea/ under nmea_tests; below target: lines, branches |
-| 7 | docs, CLI, 3-trajectory figure, report | 2/3 parts | **partial** | files | missing: CLI apps/cli/main.cpp; optimization and Eigen measurements pending |
+| 4 | static step > 1x dynamic; SIMD; batch; no hot-path alloc | static speedup predict 1.17x SIMD, 1.15x scalar; update 1.94x SIMD, 1.72x scalar | met | ekf_bench_*.json, ctest.xml, batch_scaling.json | alloc_tests passed; SIMD backend sse2; see benchmarks.md; 13th Gen Intel(R) Core(TM) i9-13980HX (linux x86_64): 8 performance (16 logical, up to 5.6 GHz) + 16 efficiency (up to 4.0 GHz) cores (32 logical CPUs), SMT |
+| 5 | >= 70% of the hardware ceiling; vs Eigen | min 83.7% of the ceiling at 32 workers | **partial** | batch_scaling.json | 17.13x of a 20.47x ceiling with 32 workers; raw efficiency min 53.5% at 32 workers; per core class alone: performance 1.00 per core (measured 0.97 on CPU 0) and +0.44 per SMT sibling, efficiency 0.56 per core; 30.15 CPUs busy with 32 workers; 13th Gen Intel(R) Core(TM) i9-13980HX (linux x86_64): 8 performance (16 logical, up to 5.6 GHz) + 16 efficiency (up to 4.0 GHz) cores (32 logical CPUs), SMT; other processes kept 0.24 of 32 CPUs busy before the runs and 0.35 after, below the 0.5 limit; Eigen comparison pending |
+| 6 | NMEA rejects corrupt; tests pass; >= 95% lines and branches | nmea_tests passed; 16/16 tests pass; lines 94.1% (382/406); branches 89.6% (199/222) | **not met** | ctest.xml, nmea_coverage.json | llvm-cov of include/sensor_fusion/io/nmea/ under nmea_tests; below target: lines, branches |
+| 7 | docs, CLI, 3-trajectory figure, report | 2/3 parts | **partial** | files | missing: CLI apps/cli/main.cpp; Eigen measurements pending |
 
-Details: [accuracy.md](accuracy.md) (synthetic drive, criteria 2 and 3) and [kitti.md](kitti.md) (KITTI drive, criterion 1 and information metrics).
+Details: [accuracy.md](accuracy.md) (synthetic drive, criteria 2 and 3), [kitti.md](kitti.md) (KITTI drive, criterion 1 and information metrics) and [benchmarks.md](benchmarks.md) (filter step and matrix operations, criterion 4).
 
 ## Parallel scaling
 
@@ -40,15 +40,15 @@ Static EKF on 512 seeded demo drives with 6501 IMU steps each. Times are medians
 
 | Workers | Wall time, s | Speedup | Efficiency | CPUs busy | Ceiling | Of ceiling |
 | --- | --- | --- | --- | --- | --- | --- |
-| 1 | 2.2656 | 1.00x | 100.0% | 1.00 | 1.00x | 100.0% |
-| 2 | 1.1451 | 1.98x | 98.9% | 2.00 | 2.00x | 98.9% |
-| 4 | 0.6020 | 3.76x | 94.1% | 3.99 | 4.00x | 94.1% |
-| 8 | 0.3344 | 6.77x | 84.7% | 7.93 | 8.00x | 84.7% |
-| 16 | 0.2045 | 11.08x | 69.2% | 15.74 | 12.55x | 88.3% |
-| 24 | 0.1593 | 14.22x | 59.3% | 23.38 | 17.09x | 83.2% |
-| 32 | 0.1405 | 16.12x | 50.4% | 30.42 | 20.10x | 80.2% |
+| 1 | 2.2520 | 1.00x | 100.0% | 1.00 | 1.00x | 100.0% |
+| 2 | 1.1344 | 1.99x | 99.3% | 2.00 | 2.00x | 99.3% |
+| 4 | 0.6041 | 3.73x | 93.2% | 3.99 | 4.00x | 93.2% |
+| 8 | 0.3255 | 6.92x | 86.5% | 7.93 | 8.00x | 86.5% |
+| 16 | 0.1926 | 11.69x | 73.1% | 15.75 | 12.49x | 93.6% |
+| 24 | 0.1526 | 14.76x | 61.5% | 23.03 | 16.98x | 86.9% |
+| 32 | 0.1314 | 17.13x | 53.5% | 30.15 | 20.47x | 83.7% |
 
-Machine: 13th Gen Intel(R) Core(TM) i9-13980HX (linux x86_64): 8 performance (16 logical, up to 5.6 GHz) + 16 efficiency (up to 4.0 GHz) cores (32 logical CPUs), SMT. Ceiling: each core class was measured alone on 32 drives, performance 1.00 per core (measured 0.98 on CPU 0) and +0.38 per SMT sibling, efficiency 0.57 per core. The ceiling for N workers is the sum of the N fastest CPU rates, relative to one unrestricted worker; see [batch-scaling.md](../batch-scaling.md). Other processes kept 0.23 of 32 CPUs busy before the runs and 0.23 after, below the 0.5 limit. The scheduler chooses which CPUs execute the workers. CPUs busy is process CPU time divided by wall time for the median run. A value below the worker count indicates time spent waiting or off CPU. If workers stay busy as efficiency drops, each CPU-second produces less work than in the baseline. Core speeds and contention for shared resources can affect that throughput. These timings do not isolate those costs.
+Machine: 13th Gen Intel(R) Core(TM) i9-13980HX (linux x86_64): 8 performance (16 logical, up to 5.6 GHz) + 16 efficiency (up to 4.0 GHz) cores (32 logical CPUs), SMT. Ceiling: each core class was measured alone on 32 drives, performance 1.00 per core (measured 0.97 on CPU 0) and +0.44 per SMT sibling, efficiency 0.56 per core. The ceiling for N workers is the sum of the N fastest CPU rates, relative to one unrestricted worker; see [batch-scaling.md](../batch-scaling.md). Other processes kept 0.24 of 32 CPUs busy before the runs and 0.35 after, below the 0.5 limit. The scheduler chooses which CPUs execute the workers. CPUs busy is process CPU time divided by wall time for the median run. A value below the worker count indicates time spent waiting or off CPU. If workers stay busy as efficiency drops, each CPU-second produces less work than in the baseline. Core speeds and contention for shared resources can affect that throughput. These timings do not isolate those costs.
 
 ## Tests
 
@@ -58,6 +58,7 @@ Machine: 13th Gen Intel(R) Core(TM) i9-13980HX (linux x86_64): 8 performance (16
 | alloc_tests | passed |
 | ekf_batch_tests | passed |
 | ekf_consistency_tests | passed |
+| ekf_synthetic_parity_tests | passed |
 | ekf_tests | passed |
 | gnss_csv_tests | passed |
 | imu_tests | passed |
@@ -75,8 +76,8 @@ Machine: 13th Gen Intel(R) Core(TM) i9-13980HX (linux x86_64): 8 performance (16
 | Step | Status | Exit | Seconds | Command |
 | --- | --- | --- | --- | --- |
 | configure | ok | 0 | 0.0 | `cmake -S . -B build-release` |
-| build | ok | 0 | 0.1 | `cmake --build build-release --parallel` |
-| ctest | ok | 0 | 2.9 | `ctest --test-dir build-release --output-on-failure --output-junit report/ctest.xml` |
+| build | ok | 0 | 2.8 | `cmake --build build-release --parallel` |
+| ctest | ok | 0 | 3.0 | `ctest --test-dir build-release --output-on-failure --output-junit report/ctest.xml` |
 | coverage configure | ok | 0 | 0.0 | `cmake -S . -B build-release/coverage -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Debug '-DCMAKE_CXX_FLAGS=-fprofile-instr-generate -fcoverage-mapping'` |
 | coverage build | ok | 0 | 0.1 | `cmake --build build-release/coverage --target nmea_tests --parallel` |
 | coverage run | ok | 0 | 0.0 | `build-release/coverage/nmea_tests` |
@@ -87,4 +88,8 @@ Machine: 13th Gen Intel(R) Core(TM) i9-13980HX (linux x86_64): 8 performance (16
 | kitti_run | ok | 0 | 0.0 | `build-release/kitti_run --oxts data/kitti/2011_09_26/2011_09_26_drive_0009_sync/oxts --gnss build-release/report/kitti/gnss_full.csv --gnss-outage build-release/report/kitti/gnss_outage.csv --out build-release/report/kitti` |
 | filterpy compare | ok | 0 | 0.8 | `.venv/bin/python foreign_impl/ref_ekf.py data/kitti/2011_09_26/2011_09_26_drive_0009_sync/oxts --out build-release/report/kitti --own build-release/report/kitti/kitti_estimates.csv --own-outage build-release/report/kitti/kitti_estimates_outage.csv --json build-release/report/kitti/filterpy_compare.json` |
 | trajectories | ok | 0 | 0.4 | `.venv/bin/python tools/plot_trajectories.py --estimates build-release/report/kitti/kitti_estimates.csv --gnss build-release/report/kitti/gnss_full.csv --oxts data/kitti/2011_09_26/2011_09_26_drive_0009_sync/oxts --out docs/report/trajectories.png` |
-| batch_scaling | ok | 0 | 56.2 | `build-release/batch_scaling --out build-release/report/batch_scaling` |
+| batch_scaling | ok | 0 | 55.5 | `build-release/batch_scaling --out build-release/report/batch_scaling` |
+| bench configure | ok | 0 | 0.2 | `cmake -S . -B build-release/bench -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=/usr/bin/c++` |
+| bench build | ok | 0 | 4.8 | `cmake --build build-release/bench --parallel --target ekf_bench ekf_bench_scalar` |
+| ekf_bench (simd) | ok | 0 | 0.7 | `build-release/bench/ekf_bench --out build-release/report/ekf_bench` |
+| ekf_bench (scalar) | ok | 0 | 0.8 | `build-release/bench/ekf_bench_scalar --out build-release/report/ekf_bench` |
