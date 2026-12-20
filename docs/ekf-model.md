@@ -51,7 +51,7 @@ The defaults of `EkfConfig` describe the IMU of [`SyntheticConfig`](synthetic-dr
 | `accel_bias_walk` | 2e-4 (m/s²)/√s | a tenth of the bias in 100 s |
 | `gyro_bias_walk` | 2e-5 (rad/s)/√s | a tenth of the bias in 100 s |
 
-The synthetic bias is constant, so its true random walk is zero. The small values keep the filter from becoming certain of a bias that a real sensor changes. Making them 10 times smaller or 5 times larger moves the medians of the criteria by at most 0.2 percentage points and 0.02x. Another IMU needs its own values.
+The synthetic bias is constant, so its true random walk is zero. The small values keep the filter from becoming certain of a bias that a real sensor changes. Making them 10 times smaller or 5 times larger moves the medians of `accuracy` by at most 1.9 percentage points and 0.30x over 20 seeds, and the same number of seeds meets both criteria. Another IMU needs its own values.
 
 A GNSS fix gives east and north with independent noise of standard deviation `sigma_g` (`gnss_position_std`):
 
@@ -148,7 +148,7 @@ No sensor measures a bias directly. It shows up only as a bend in the GNSS track
 | 65 s, with fixes throughout | 0.0018 | 0.00021 |
 | the biases themselves | 0.02 | 0.002 |
 
-Both biases are observable, because the bound falls far below the prior. A parked car is the control: the bound of `b_w` does not move, since its position does not depend on the heading. But before the outage the information is weak: at 25 s the bound is still as large as the bias. That limits criterion 3, see [accuracy](accuracy.md#why-criterion-3-is-not-met).
+Both biases are observable, because the bound falls far below the prior. A parked car is the control: the bound of `b_w` does not move, since its position does not depend on the heading. But before the outage the information is weak: at 25 s the bound is still as large as the bias. That is why criterion 3 depends on how well the start is known, see [accuracy](accuracy.md#the-start-state).
 
 ## Consistency of the covariance
 
@@ -171,6 +171,17 @@ With 1000 seeds the bounds shrink to `6 ± 0.36`, and two small deviations show:
 
 - The filter is about 9% overconfident early on. The heading prior of 0.2 rad is wide for a linearised filter. With a prior of 0.02 rad and no random walk, the averages are 6.05 to 6.14.
 - It is about 9% overcautious at the end, because it allows for a bias random walk that the synthetic IMU does not have. Without the walk the average at 60 s is 6.28.
+
+`accuracy` declares the [start known](accuracy.md#the-start-state), so the test repeats the check with the three start deviations at 0:
+
+| Time | 200 seeds | 1000 seeds | 200 seeds, no random walk | 1000 seeds, no random walk |
+| --- | --- | --- | --- | --- |
+| 10 s | 6.08 | 6.12 | 6.21 | 6.26 |
+| 24 s | 5.83 | 5.59 | 6.41 | 6.19 |
+| 39 s, end of the outage | 5.14 | 4.99 | 6.31 | 6.12 |
+| 60 s | 4.45 | 4.47 | 6.16 | 6.10 |
+
+The biases are then known better, so the random walk that the synthetic IMU does not have weighs more, and the filter is up to 26% overcautious. The test therefore requires only the upper bound for this start, and both bounds once the random walk is off. Overcautious means that the filter reports a larger error than it makes.
 
 The earlier densities, 0.3 and 0.03, are 60 times those of the sensor. They hid the unmodelled bias and made the filter far too cautious.
 
