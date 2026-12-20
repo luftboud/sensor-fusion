@@ -13,13 +13,15 @@
 #include <iostream>
 #include <limits>
 #include <optional>
+#include <ostream>
+#include <set>
 #include <span>
 #include <stdexcept>
 #include <string_view>
-#include <thread>
 #include <utility>
 #include <vector>
 
+#include "machine_info.h"
 #include "sensor_fusion/ekf/ekf_batch.h"
 #include "sensor_fusion/ekf/scenario.h"
 #include "sensor_fusion/sim/synthetic_drive.h"
@@ -42,7 +44,7 @@ namespace {
 
 constexpr std::string_view kUsage = "usage: batch_scaling [--out DIR]\n";
 constexpr std::size_t kMinDrives = 128;
-constexpr std::size_t kRepeats = 5;
+constexpr std::size_t kRepeats = 9;
 
 struct Timing {
   double seconds = 0.0;
@@ -114,21 +116,79 @@ Timing MeasureMedian(std::span<const Scenario> drives, std::size_t workers) {
   return samples.at(samples.size() / 2);
 }
 
-std::vector<std::size_t> WorkerCounts(std::size_t available_workers) {
-  std::vector<std::size_t> counts{1};
-  while (counts.back() <= available_workers / 2) {
-    counts.push_back(counts.back() * 2);
+// Powers of two up to the usable CPU count, plus the boundaries between core
+// kinds: the fastest class's physical cores, all physical cores, all logical
+// CPUs and the usable CPUs. Efficiency usually drops at one of these.
+std::vector<std::size_t> WorkerCounts(const MachineInfo& machine) {
+  const std::size_t usable = machine.usable_cpus;
+  std::set<std::size_t> counts{1, usable};
+  for (std::size_t count = 2; count < usable; count *= 2) {
+    counts.insert(count);
   }
-  if (counts.back() != available_workers) {
-    counts.push_back(available_workers);
+  std::size_t physical = 0;
+  for (const CoreClass& group : machine.core_classes) {
+    physical += group.physical;
   }
-  return counts;
+  if (!machine.core_classes.empty()) {
+    counts.insert(machine.core_classes.front().physical);
+    counts.insert(physical);
+  }
+  counts.insert(machine.logical_cpus);
+  std::erase_if(counts, [usable](std::size_t count) {
+    return count == 0 || count > usable;
+  });
+  return {counts.begin(), counts.end()};
+}
+
+// Writes text as a JSON string literal.
+void WriteJsonString(std::ostream& out, std::string_view text) {
+  out << '"';
+  for (const char c : text) {
+    if (c == '"' || c == '\\') {
+      out << '\\' << c;
+    } else if (static_cast<unsigned char>(c) < 0x20) {
+      out << "\\u" << std::hex << std::setw(4) << std::setfill('0')
+          << static_cast<int>(c) << std::dec << std::setfill(' ');
+    } else {
+      out << c;
+    }
+  }
+  out << '"';
+}
+
+void WriteMachine(std::ostream& out, const MachineInfo& machine) {
+  out << "  \"machine\": {\n    \"os\": ";
+  WriteJsonString(out, machine.os);
+  out << ",\n    \"arch\": ";
+  WriteJsonString(out, machine.arch);
+  out << ",\n    \"cpu_model\": ";
+  if (machine.cpu_model.has_value()) {
+    WriteJsonString(out, *machine.cpu_model);
+  } else {
+    out << "null";
+  }
+  out << ",\n    \"logical_cpus\": " << machine.logical_cpus
+      << ",\n    \"usable_cpus\": " << machine.usable_cpus
+      << ",\n    \"smt\": ";
+  if (machine.smt.has_value()) {
+    out << (*machine.smt ? "true" : "false");
+  } else {
+    out << "null";
+  }
+  out << ",\n    \"core_classes\": [";
+  for (std::size_t i = 0; i < machine.core_classes.size(); ++i) {
+    const CoreClass& group = machine.core_classes[i];
+    out << (i == 0 ? "\n" : ",\n") << "      {\"kind\": ";
+    WriteJsonString(out, group.kind);
+    out << ", \"physical\": " << group.physical
+        << ", \"logical\": " << group.logical << "}";
+  }
+  out << (machine.core_classes.empty() ? "]\n  },\n" : "\n    ]\n  },\n");
 }
 
 void Run(const std::filesystem::path& out_dir) {
-  const std::size_t available_workers =
-      std::max(1U, std::thread::hardware_concurrency());
-  const std::size_t drive_count = std::max(kMinDrives, available_workers);
+  const MachineInfo machine = DetectMachine();
+  const std::size_t drive_count = std::max(kMinDrives, machine.usable_cpus);
   const auto segments = DemoDrive();
   std::vector<Scenario> drives;
   drives.reserve(drive_count);
@@ -141,7 +201,7 @@ void Run(const std::filesystem::path& out_dir) {
     drives.push_back(std::move(*drive));
   }
 
-  const auto counts = WorkerCounts(available_workers);
+  const auto counts = WorkerCounts(machine);
   std::vector<Timing> timings;
   timings.reserve(counts.size());
   for (const std::size_t workers : counts) {
@@ -153,8 +213,9 @@ void Run(const std::filesystem::path& out_dir) {
   std::ofstream json(path);
   json.exceptions(std::ios::failbit | std::ios::badbit);
   json << std::setprecision(std::numeric_limits<double>::max_digits10)
-       << "{\n  \"schema\": 1,\n  \"producer\": \"batch_scaling\",\n"
-       << "  \"available_workers\": " << available_workers << ",\n"
+       << "{\n  \"schema\": 2,\n  \"producer\": \"batch_scaling\",\n";
+  WriteMachine(json, machine);
+  json << "  \"available_workers\": " << machine.usable_cpus << ",\n"
        << "  \"drives\": " << drive_count << ",\n"
        << "  \"imu_steps_per_drive\": " << drives.front().imu.size() << ",\n"
        << "  \"repeats\": " << kRepeats << ",\n  \"runs\": [\n";
