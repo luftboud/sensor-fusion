@@ -48,6 +48,7 @@ add_test(NAME synthetic_drive_tests COMMAND synthetic_drive_tests)
 add_executable(ekf_tests tests/ekf_tests.cpp)
 target_link_libraries(ekf_tests PRIVATE sensor_fusion)
 add_test(NAME ekf_tests COMMAND ekf_tests)
+add_test(NAME ekf_synthetic_parity_tests COMMAND ekf_tests --synthetic-parity)
 
 add_executable(ekf_batch_tests tests/ekf_batch_tests.cpp)
 target_link_libraries(ekf_batch_tests PRIVATE sensor_fusion)

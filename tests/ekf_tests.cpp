@@ -1,11 +1,16 @@
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <iomanip>
 #include <iostream>
 #include <limits>
 #include <numbers>
+#include <source_location>
+#include <span>
 #include <stdexcept>
+#include <string_view>
 #include <vector>
 
 #include "sensor_fusion/ekf/ekf.h"
@@ -44,6 +49,61 @@ bool Near(double actual, double expected) {
   return std::abs(actual - expected) < 1e-9;
 }
 
+bool AgreeWithinRounding(double fixed, double dynamic) {
+  // Scale to the values being compared so tiny states and sigmas are checked.
+  constexpr double kTolerance = 64.0 * std::numeric_limits<double>::epsilon();
+  return std::isfinite(fixed) && std::isfinite(dynamic) &&
+         std::abs(fixed - dynamic) <=
+             kTolerance * std::max(std::abs(fixed), std::abs(dynamic));
+}
+
+std::vector<EkfEstimate> RunAndCompare(
+    std::span<const PlanarImu> imu, std::span<const GnssFix> gnss,
+    const EkfConfig& config = {},
+    std::source_location scenario = std::source_location::current()) {
+  auto fixed = RunEkf(imu, gnss, config);
+  const auto dynamic = RunEkfDynamic(imu, gnss, {.filter = config});
+  if (!Check(fixed.size() == dynamic.size(), "EKF estimate counts differ",
+             scenario.line())) {
+    return fixed;
+  }
+  for (std::size_t i = 0; i < fixed.size(); ++i) {
+    const auto& a = fixed[i];
+    const auto& b = dynamic[i];
+    if (!Check(a.t == b.t && a.updated == b.updated,
+               "EKF timestamp or GNSS update flag differs", scenario.line())) {
+      std::cerr << "  estimate " << i << '\n';
+      return fixed;
+    }
+    struct Field {
+      const char* name;
+      double fixed;
+      double dynamic;
+    };
+    const std::array fields{
+        Field{"east", a.state.east, b.state.east},
+        Field{"north", a.state.north, b.state.north},
+        Field{"yaw", a.state.yaw, b.state.yaw},
+        Field{"speed", a.state.v, b.state.v},
+        Field{"accel_bias", a.accel_bias, b.accel_bias},
+        Field{"gyro_bias", a.gyro_bias, b.gyro_bias},
+        Field{"std_east", a.std_east, b.std_east},
+        Field{"std_north", a.std_north, b.std_north},
+    };
+    for (const auto& field : fields) {
+      if (!Check(AgreeWithinRounding(field.fixed, field.dynamic), field.name,
+                 scenario.line())) {
+        std::cerr << "  estimate " << i
+                  << std::setprecision(std::numeric_limits<double>::max_digits10)
+                  << ", static " << field.fixed << ", dynamic " << field.dynamic
+                  << '\n';
+        return fixed;
+      }
+    }
+  }
+  return fixed;
+}
+
 template <typename Exception, typename Function>
 bool Throws(Function run) {
   try {
@@ -56,13 +116,25 @@ bool Throws(Function run) {
   return false;
 }
 
+template <typename Exception>
+void CheckBothReject(
+    std::span<const PlanarImu> imu, std::span<const GnssFix> gnss,
+    const EkfConfig& config = {},
+    std::source_location scenario = std::source_location::current()) {
+  Check(Throws<Exception>([&] { RunEkf(imu, gnss, config); }),
+        "Static EKF did not throw the expected exception", scenario.line());
+  Check(Throws<Exception>(
+            [&] { RunEkfDynamic(imu, gnss, {.filter = config}); }),
+        "Dynamic EKF did not throw the expected exception", scenario.line());
+}
+
 void TestPrediction() {
   const std::array imu{
       PlanarImu{.t = 0.0, .ax = 2.0},
       PlanarImu{.t = 1.0, .ax = -1.0},
       PlanarImu{.t = 3.0, .ax = 99.0},
   };
-  const auto estimates = RunEkf(imu, {});
+  const auto estimates = RunAndCompare(imu, {});
   if (!CHECK(estimates.size() == imu.size())) {
     return;
   }
@@ -100,7 +172,7 @@ void TestOffGridFixes() {
       .gyro_bias_walk = 0.0,
       .gnss_position_std = 1.0,
   };
-  const auto estimates = RunEkf(imu, gnss, config);
+  const auto estimates = RunAndCompare(imu, gnss, config);
   if (!CHECK(estimates.size() == imu.size())) {
     return;
   }
@@ -118,7 +190,7 @@ void TestTurningPrediction() {
   const std::array imu{PlanarImu{.t = 0.0, .wz = kTurn},
                        PlanarImu{.t = 1.0}};
   const EkfConfig config{.initial_state = {.v = 2.0}};
-  const auto estimates = RunEkf(imu, {}, config);
+  const auto estimates = RunAndCompare(imu, {}, config);
   if (!CHECK(estimates.size() == imu.size())) {
     return;
   }
@@ -131,7 +203,7 @@ void TestTurningPrediction() {
 void TestFixOnFirstStep() {
   const std::array imu{PlanarImu{.t = 0.0}};
   const std::array gnss{GnssFix{.t = 0.0, .east = 4.0, .north = -2.0}};
-  const auto estimates = RunEkf(imu, gnss);
+  const auto estimates = RunAndCompare(imu, gnss);
   if (!CHECK(estimates.size() == imu.size())) {
     return;
   }
@@ -139,7 +211,7 @@ void TestFixOnFirstStep() {
   CHECK(Near(estimates.front().state.east, 2.0));
   CHECK(Near(estimates.front().state.north, -1.0));
   CHECK(Near(estimates.front().std_east, std::sqrt(2.0)));
-  CHECK(RunEkf({}, {}).empty());
+  CHECK(RunAndCompare({}, {}).empty());
 }
 
 void TestAccelerationNoiseCovariance() {
@@ -155,7 +227,7 @@ void TestAccelerationNoiseCovariance() {
       .accel_bias_walk = 0.0,
       .gyro_bias_walk = 0.0,
   };
-  const auto estimates = RunEkf(imu, {}, config);
+  const auto estimates = RunAndCompare(imu, {}, config);
   if (!CHECK(estimates.size() == imu.size())) {
     return;
   }
@@ -181,7 +253,7 @@ void TestFixCorrectsYawAndSpeed() {
       .gyro_bias_walk = 0.0,
       .gnss_position_std = 1.0,
   };
-  const auto estimates = RunEkf(imu, gnss, config);
+  const auto estimates = RunAndCompare(imu, gnss, config);
   if (!CHECK(estimates.size() == imu.size())) {
     return;
   }
@@ -218,7 +290,7 @@ void TestKnownBiasIsSubtracted() {
   config.initial_state.v = 2.0;
   config.initial_accel_bias = 0.5;
   config.initial_gyro_bias = 0.25;
-  const auto estimates = RunEkf(imu, {}, config);
+  const auto estimates = RunAndCompare(imu, {}, config);
   if (!CHECK(estimates.size() == imu.size())) {
     return;
   }
@@ -236,7 +308,7 @@ void TestFixCorrectsAccelBias() {
   const std::array gnss{GnssFix{.t = 1.0, .east = 4.0}};
   EkfConfig config = kCertain;
   config.initial_accel_bias_std = 2.0;
-  const auto estimates = RunEkf(imu, gnss, config);
+  const auto estimates = RunAndCompare(imu, gnss, config);
   if (!CHECK(estimates.size() == imu.size())) {
     return;
   }
@@ -257,7 +329,7 @@ void TestFixCorrectsGyroBias() {
   EkfConfig config = kCertain;
   config.initial_state.v = 2.0;
   config.initial_gyro_bias_std = 1.0;
-  const auto estimates = RunEkf(imu, gnss, config);
+  const auto estimates = RunAndCompare(imu, gnss, config);
   if (!CHECK(estimates.size() == imu.size())) {
     return;
   }
@@ -277,7 +349,7 @@ void TestBiasWalkCovariance() {
                        PlanarImu{.t = 3.0}};
   EkfConfig config = kCertain;
   config.accel_bias_walk = 0.5;
-  const auto estimates = RunEkf(imu, {}, config);
+  const auto estimates = RunAndCompare(imu, {}, config);
   if (!CHECK(estimates.size() == imu.size())) {
     return;
   }
@@ -306,7 +378,7 @@ void TestSubnormalInnovation() {
   const std::array gnss{GnssFix{.east = 4.0, .north = -2.0}};
   const EkfConfig config{.initial_position_std = kStd,
                          .gnss_position_std = kStd};
-  const auto estimates = RunEkf(imu, gnss, config);
+  const auto estimates = RunAndCompare(imu, gnss, config);
   if (!CHECK(estimates.size() == imu.size())) {
     return;
   }
@@ -340,7 +412,7 @@ void TestGainOverflowWithFiniteCorrection() {
   const double position_to_gnss = position_std / kGnssStd;
   for (const double east : std::array{0.0, position_std}) {
     const std::array gnss{GnssFix{.t = kTime, .east = east}};
-    const auto estimates = RunEkf(imu, gnss, config);
+    const auto estimates = RunAndCompare(imu, gnss, config);
     if (!CHECK(estimates.size() == imu.size())) {
       return;
     }
@@ -358,7 +430,7 @@ void TestGainUnderflowWithFiniteCorrection() {
   const std::array gnss{GnssFix{.east = 1e200}};
   const EkfConfig config{.initial_position_std = 1e-100,
                          .gnss_position_std = 1e100};
-  const auto estimates = RunEkf(imu, gnss, config);
+  const auto estimates = RunAndCompare(imu, gnss, config);
   if (!CHECK(estimates.size() == imu.size())) {
     return;
   }
@@ -384,7 +456,7 @@ void TestNearlySingularInnovation() {
       .gyro_bias_walk = 0.0,
       .gnss_position_std = 1e-9,
   };
-  const auto estimates = RunEkf(imu, gnss, config);
+  const auto estimates = RunAndCompare(imu, gnss, config);
   if (!CHECK(estimates.size() == imu.size())) {
     return;
   }
@@ -422,7 +494,7 @@ void TestCrossTrackFixesWithRankOneCovariance() {
         .gyro_bias_walk = 0.0,
         .gnss_position_std = 1e-9,
     };
-    const auto estimates = RunEkf(imu, gnss, config);
+    const auto estimates = RunAndCompare(imu, gnss, config);
     if (!CHECK(estimates.size() == imu.size())) {
       return;
     }
@@ -452,32 +524,21 @@ void TestInvalidInputs() {
   const std::array nan_time{PlanarImu{.t = kNan}};
   const std::array nan_imu{PlanarImu{.ax = kNan}};
   const std::array nan_gnss{GnssFix{.north = kNan}};
-  CHECK(Throws<std::invalid_argument>([&] { RunEkf(duplicate_imu, {}); }));
-  CHECK(Throws<std::invalid_argument>([&] { RunEkf(imu, duplicate_gnss); }));
-  CHECK(Throws<std::invalid_argument>([&] { RunEkf(nan_time, {}); }));
-  CHECK(Throws<std::invalid_argument>([&] { RunEkf(nan_imu, {}); }));
-  CHECK(Throws<std::invalid_argument>([&] { RunEkf(imu, nan_gnss); }));
-  CHECK(Throws<std::invalid_argument>(
-      [&] { RunEkf(imu, {}, {.accel_noise_density = -1.0}); }));
-  CHECK(Throws<std::invalid_argument>(
-      [&] { RunEkf(imu, {}, {.gnss_position_std = 0.0}); }));
-  CHECK(Throws<std::invalid_argument>([&] {
-    RunEkf(imu, {}, {.gnss_position_std = 1e-200});
-  }));
-  CHECK(Throws<std::invalid_argument>(
-      [&] { RunEkf(imu, {}, {.initial_state = {.v = kNan}}); }));
-  CHECK(Throws<std::invalid_argument>(
-      [&] { RunEkf(imu, {}, {.initial_accel_bias = kNan}); }));
-  CHECK(Throws<std::invalid_argument>(
-      [&] { RunEkf(imu, {}, {.initial_gyro_bias = kNan}); }));
-  CHECK(Throws<std::invalid_argument>(
-      [&] { RunEkf(imu, {}, {.initial_accel_bias_std = -1.0}); }));
-  CHECK(Throws<std::invalid_argument>(
-      [&] { RunEkf(imu, {}, {.initial_gyro_bias_std = -1.0}); }));
-  CHECK(Throws<std::invalid_argument>(
-      [&] { RunEkf(imu, {}, {.accel_bias_walk = -1.0}); }));
-  CHECK(Throws<std::invalid_argument>(
-      [&] { RunEkf(imu, {}, {.gyro_bias_walk = -1.0}); }));
+  CheckBothReject<std::invalid_argument>(duplicate_imu, {});
+  CheckBothReject<std::invalid_argument>(imu, duplicate_gnss);
+  CheckBothReject<std::invalid_argument>(nan_time, {});
+  CheckBothReject<std::invalid_argument>(nan_imu, {});
+  CheckBothReject<std::invalid_argument>(imu, nan_gnss);
+  CheckBothReject<std::invalid_argument>(imu, {}, {.accel_noise_density = -1.0});
+  CheckBothReject<std::invalid_argument>(imu, {}, {.gnss_position_std = 0.0});
+  CheckBothReject<std::invalid_argument>(imu, {}, {.gnss_position_std = 1e-200});
+  CheckBothReject<std::invalid_argument>(imu, {}, {.initial_state = {.v = kNan}});
+  CheckBothReject<std::invalid_argument>(imu, {}, {.initial_accel_bias = kNan});
+  CheckBothReject<std::invalid_argument>(imu, {}, {.initial_gyro_bias = kNan});
+  CheckBothReject<std::invalid_argument>(imu, {}, {.initial_accel_bias_std = -1.0});
+  CheckBothReject<std::invalid_argument>(imu, {}, {.initial_gyro_bias_std = -1.0});
+  CheckBothReject<std::invalid_argument>(imu, {}, {.accel_bias_walk = -1.0});
+  CheckBothReject<std::invalid_argument>(imu, {}, {.gyro_bias_walk = -1.0});
   CHECK(Throws<std::invalid_argument>(
       [&] { RunEkfDynamic(imu, {}, {.state_size = 4}); }));
 }
@@ -490,13 +551,13 @@ void TestNumericalFailures() {
   const std::array imu{PlanarImu{}};
   const std::array gnss{GnssFix{.east = kMax}};
   const EkfConfig far_west{.initial_state = {.east = -kMax}};
-  CHECK(Throws<std::overflow_error>([&] { RunEkf(huge_interval, {}); }));
-  CHECK(Throws<std::overflow_error>([&] { RunEkf(huge_acceleration, {}); }));
-  CHECK(Throws<std::overflow_error>([&] { RunEkf(imu, gnss, far_west); }));
+  CheckBothReject<std::overflow_error>(huge_interval, {});
+  CheckBothReject<std::overflow_error>(huge_acceleration, {});
+  CheckBothReject<std::overflow_error>(imu, gnss, far_west);
 
   const std::array long_step{PlanarImu{}, PlanarImu{.t = 1e5}};
-  CHECK(Throws<std::runtime_error>(
-      [&] { RunEkf(long_step, {}, {.accel_noise_density = 1e150}); }));
+  CheckBothReject<std::runtime_error>(
+      long_step, {}, {.accel_noise_density = 1e150});
 }
 
 double PositionSquaredError(const State2d& estimate, const State2d& truth) {
@@ -512,8 +573,8 @@ void TestSyntheticOutage() {
     throw std::runtime_error("Could not generate the synthetic drive");
   }
 
-  const auto estimates = RunEkf(drive->imu, drive->gnss);
-  const auto imu_only = RunEkf(drive->imu, {});
+  const auto estimates = RunAndCompare(drive->imu, drive->gnss);
+  const auto imu_only = RunAndCompare(drive->imu, {});
   const double outage_end = config.outage_start + config.outage_duration;
   std::vector<GnssFix> before_outage;
   for (const GnssFix& fix : drive->gnss) {
@@ -521,7 +582,7 @@ void TestSyntheticOutage() {
       before_outage.push_back(fix);
     }
   }
-  const auto without_reacquisition = RunEkf(drive->imu, before_outage);
+  const auto without_reacquisition = RunAndCompare(drive->imu, before_outage);
   const std::size_t sample_count = drive->imu.size();
   if (!CHECK(sample_count > 0 && drive->reference.size() == sample_count &&
              estimates.size() == sample_count &&
@@ -588,40 +649,32 @@ void TestSyntheticOutage() {
             << uncorrected_error << '\n';
 }
 
-// The static and the dynamic filter share their algorithm, so they agree on
-// every field of every step.
-void TestDynamicFilterAgrees() {
-  for (const std::uint64_t seed : {1U, 2U, 3U}) {
-    SyntheticConfig sensor;
-    sensor.seed = seed;
-    const auto drive = GenerateScenario(DemoDrive(), sensor);
+void TestSyntheticParity() {
+  // TestSyntheticOutage already compares both filters on the default seed.
+  for (const std::uint64_t seed : {2U, 3U, 4U}) {
+    const auto drive = GenerateScenario(DemoDrive(), {.seed = seed});
     if (!drive) {
       throw std::runtime_error("Could not generate the synthetic drive");
     }
-    const auto fixed = RunEkf(drive->imu, drive->gnss);
-    const auto dynamic = RunEkfDynamic(drive->imu, drive->gnss);
-    if (!CHECK(fixed.size() == dynamic.size())) {
-      return;
+    const int previous_failures = failure_count;
+    RunAndCompare(drive->imu, drive->gnss);
+    if (failure_count != previous_failures) {
+      std::cerr << "  synthetic seed " << seed << '\n';
     }
-    bool same = true;
-    for (std::size_t i = 0; i < fixed.size(); ++i) {
-      const EkfEstimate& a = fixed[i];
-      const EkfEstimate& b = dynamic[i];
-      same = same && a.t == b.t && a.updated == b.updated &&
-             Near(a.state.east, b.state.east) &&
-             Near(a.state.north, b.state.north) &&
-             Near(a.state.yaw, b.state.yaw) && Near(a.state.v, b.state.v) &&
-             Near(a.accel_bias, b.accel_bias) &&
-             Near(a.gyro_bias, b.gyro_bias) &&
-             Near(a.std_east, b.std_east) && Near(a.std_north, b.std_north);
-    }
-    CHECK(same);
   }
 }
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+  if (argc == 2 && std::string_view{argv[1]} == "--synthetic-parity") {
+    TestSyntheticParity();
+    return failure_count == 0 ? 0 : 1;
+  }
+  if (argc != 1) {
+    std::cerr << "Usage: ekf_tests [--synthetic-parity]\n";
+    return 1;
+  }
   TestPrediction();
   TestOffGridFixes();
   TestTurningPrediction();
@@ -641,6 +694,5 @@ int main() {
   TestInvalidInputs();
   TestNumericalFailures();
   TestSyntheticOutage();
-  TestDynamicFilterAgrees();
   return failure_count == 0 ? 0 : 1;
 }
