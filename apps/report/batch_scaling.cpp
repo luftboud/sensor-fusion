@@ -6,7 +6,6 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
-#include <ctime>
 #include <exception>
 #include <filesystem>
 #include <fstream>
@@ -25,6 +24,19 @@
 #include "sensor_fusion/ekf/scenario.h"
 #include "sensor_fusion/sim/synthetic_drive.h"
 
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#elif defined(__unix__) || defined(__APPLE__)
+#include <sys/resource.h>
+#include <sys/time.h>
+#endif
+
 namespace sensor_fusion {
 namespace {
 
@@ -37,24 +49,57 @@ struct Timing {
   std::optional<double> busy_workers;
 };
 
+// User plus system CPU time of the whole process, summed over all its
+// threads, joined ones included, in seconds. nullopt when the platform gives
+// none. std::clock is not used: on Windows it returns wall time since the
+// process started. Windows charges thread time in scheduler ticks (about
+// 15.6 ms), so short runs there read coarser than on macOS and Linux.
+std::optional<double> ProcessCpuSeconds() {
+#if defined(_WIN32)
+  FILETIME creation{};
+  FILETIME exit{};
+  FILETIME kernel{};
+  FILETIME user{};
+  if (GetProcessTimes(GetCurrentProcess(), &creation, &exit, &kernel, &user) ==
+      0) {
+    return std::nullopt;
+  }
+  const auto ticks = [](const FILETIME& time) {
+    return (static_cast<std::uint64_t>(time.dwHighDateTime) << 32U) |
+           time.dwLowDateTime;
+  };
+  constexpr double kSecondsPerTick = 1e-7;  // FILETIME counts 100 ns.
+  return static_cast<double>(ticks(kernel) + ticks(user)) * kSecondsPerTick;
+#elif defined(__unix__) || defined(__APPLE__)
+  rusage usage{};
+  if (getrusage(RUSAGE_SELF, &usage) != 0) {
+    return std::nullopt;
+  }
+  const auto seconds = [](const timeval& time) {
+    constexpr double kSecondsPerMicrosecond = 1e-6;
+    return static_cast<double>(time.tv_sec) +
+           static_cast<double>(time.tv_usec) * kSecondsPerMicrosecond;
+  };
+  return seconds(usage.ru_utime) + seconds(usage.ru_stime);
+#else
+  return std::nullopt;
+#endif
+}
+
 Timing Measure(std::span<const Scenario> drives, std::size_t workers) {
   using Clock = std::chrono::steady_clock;
-  const std::clock_t cpu_start = std::clock();
+  const std::optional<double> cpu_start = ProcessCpuSeconds();
   const auto start = Clock::now();
   const auto trajectories = RunEkfBatch(drives, workers);
   const auto end = Clock::now();
-  const std::clock_t cpu_end = std::clock();
+  const std::optional<double> cpu_end = ProcessCpuSeconds();
   const double seconds = std::chrono::duration<double>(end - start).count();
   if (seconds <= 0.0) {
     throw std::runtime_error("cannot measure elapsed time");
   }
   Timing timing{.seconds = seconds, .busy_workers = std::nullopt};
-  constexpr auto kClockFailure = static_cast<std::clock_t>(-1);
-  if (cpu_start != kClockFailure && cpu_end != kClockFailure &&
-      cpu_end >= cpu_start) {
-    const auto cpu_ticks =
-        static_cast<double>(cpu_end) - static_cast<double>(cpu_start);
-    timing.busy_workers = cpu_ticks / (CLOCKS_PER_SEC * seconds);
+  if (cpu_start.has_value() && cpu_end.has_value() && *cpu_end >= *cpu_start) {
+    timing.busy_workers = (*cpu_end - *cpu_start) / seconds;
   }
   return timing;
 }
