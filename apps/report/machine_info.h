@@ -50,6 +50,10 @@ struct CoreClass {
   std::string kind;
   std::size_t physical = 0;
   std::size_t logical = 0;
+  // Highest rated clock of any core in the class, in MHz: the single-core
+  // turbo, not what all cores reach together. nullopt where the system does
+  // not say: Apple silicon and Windows.
+  std::optional<double> max_mhz;
 };
 
 struct MachineInfo {
@@ -155,13 +159,20 @@ inline void Detect(MachineInfo& info) {
       info.core_classes.clear();
       break;
     }
-    info.core_classes.push_back({ClassKind(i, levels), physical, logical});
+    info.core_classes.push_back(
+        {ClassKind(i, levels), physical, logical, std::nullopt});
   }
   if (info.core_classes.empty()) {
     const auto physical = SysctlInt("hw.physicalcpu");
     if (physical.has_value() && *physical > 0) {
-      info.core_classes.push_back(
-          {"uniform", static_cast<std::size_t>(*physical), info.logical_cpus});
+      CoreClass group{"uniform", static_cast<std::size_t>(*physical),
+                      info.logical_cpus, std::nullopt};
+      // Intel Macs report their rated maximum in Hz; Apple silicon does not.
+      if (const auto hertz = SysctlInt("hw.cpufrequency_max");
+          hertz.has_value() && *hertz > 0) {
+        group.max_mhz = static_cast<double>(*hertz) / 1e6;
+      }
+      info.core_classes.push_back(group);
     }
   }
 }
@@ -305,8 +316,14 @@ inline void Detect(MachineInfo& info) {
   // Physical core = (package, core_id). Count logical CPUs per core.
   using CoreKey = std::tuple<long long, long long, long long>;  // rank, package, core
   std::map<CoreKey, std::size_t> cores;
+  std::map<long long, long long> max_khz;  // rank -> highest cpuinfo_max_freq
   for (const int cpu : online) {
     const std::string topology = root + "cpu" + std::to_string(cpu) + "/topology/";
+    if (const auto khz =
+            ReadInt(root + "cpu" + std::to_string(cpu) + "/cpufreq/cpuinfo_max_freq");
+        khz.has_value() && *khz > 0 && rank.contains(cpu)) {
+      max_khz[rank[cpu]] = std::max(max_khz[rank[cpu]], *khz);
+    }
     const auto package = ReadInt(topology + "physical_package_id");
     const auto core = ReadInt(topology + "core_id");
     if (!package.has_value() || !core.has_value() || !rank.contains(cpu)) {
@@ -326,6 +343,9 @@ inline void Detect(MachineInfo& info) {
   std::size_t index = 0;
   for (auto& [rank_value, group] : classes) {
     group.kind = ClassKind(index++, classes.size());
+    if (const auto found = max_khz.find(rank_value); found != max_khz.end()) {
+      group.max_mhz = static_cast<double>(found->second) / 1000.0;
+    }
     info.core_classes.push_back(group);
   }
   info.smt = smt;

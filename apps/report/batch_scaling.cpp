@@ -44,7 +44,11 @@ namespace sensor_fusion {
 namespace {
 
 constexpr std::string_view kUsage = "usage: batch_scaling [--out DIR]\n";
+// The batch has at least kMinDrives drives and kDrivesPerCpu per usable CPU,
+// so that the last drives, which leave other workers idle, are a small part
+// of the run at every worker count.
 constexpr std::size_t kMinDrives = 128;
+constexpr std::size_t kDrivesPerCpu = 16;
 constexpr std::size_t kRepeats = 9;
 // Background load is sampled over this window before and after the runs.
 constexpr std::chrono::milliseconds kLoadWindow{1000};
@@ -144,6 +148,14 @@ void WriteJsonString(std::ostream& out, std::string_view text) {
   out << '"';
 }
 
+void WriteOptional(std::ostream& out, const std::optional<double>& value) {
+  if (value.has_value()) {
+    out << *value;
+  } else {
+    out << "null";
+  }
+}
+
 void WriteMachine(std::ostream& out, const MachineInfo& machine) {
   out << "  \"machine\": {\n    \"os\": ";
   WriteJsonString(out, machine.os);
@@ -169,17 +181,11 @@ void WriteMachine(std::ostream& out, const MachineInfo& machine) {
     out << (i == 0 ? "\n" : ",\n") << "      {\"kind\": ";
     WriteJsonString(out, group.kind);
     out << ", \"physical\": " << group.physical
-        << ", \"logical\": " << group.logical << "}";
+        << ", \"logical\": " << group.logical << ", \"max_mhz\": ";
+    WriteOptional(out, group.max_mhz);
+    out << "}";
   }
   out << (machine.core_classes.empty() ? "]\n  },\n" : "\n    ]\n  },\n");
-}
-
-void WriteOptional(std::ostream& out, const std::optional<double>& value) {
-  if (value.has_value()) {
-    out << *value;
-  } else {
-    out << "null";
-  }
 }
 
 void WriteLoad(std::ostream& out, const Load& load) {
@@ -214,7 +220,8 @@ void WarnAboutLoad(const std::optional<double>& busy_cpus, std::string_view when
 
 void Run(const std::filesystem::path& out_dir) {
   const MachineInfo machine = DetectMachine();
-  const std::size_t drive_count = std::max(kMinDrives, machine.usable_cpus);
+  const std::size_t drive_count =
+      std::max(kMinDrives, kDrivesPerCpu * machine.usable_cpus);
   const auto segments = DemoDrive();
   std::vector<Scenario> drives;
   drives.reserve(drive_count);

@@ -59,6 +59,9 @@ void TestDetectedMachine() {
           group.kind == "efficiency" || group.kind == "uniform");
     CHECK(group.physical >= 1);
     CHECK(group.logical >= group.physical);
+    if (group.max_mhz.has_value()) {
+      CHECK(*group.max_mhz > 0.0);
+    }
     logical += group.logical;
   }
   if (!machine.core_classes.empty()) {
@@ -97,22 +100,22 @@ MachineInfo Machine(std::size_t logical, std::size_t usable,
 void TestWorkerCounts() {
   using Counts = std::vector<std::size_t>;
   // Apple M1: 4 P + 4 E, no SMT.
-  CHECK(ScalingWorkerCounts(Machine(8, 8, {{"performance", 4, 4},
-                                           {"efficiency", 4, 4}})) ==
+  CHECK(ScalingWorkerCounts(Machine(8, 8, {{"performance", 4, 4, std::nullopt},
+                                           {"efficiency", 4, 4, std::nullopt}})) ==
         Counts({1, 2, 4, 8}));
   // Apple M3 Pro: 6 P + 6 E. The P-core boundary is not a power of two.
-  CHECK(ScalingWorkerCounts(Machine(12, 12, {{"performance", 6, 6},
-                                             {"efficiency", 6, 6}})) ==
+  CHECK(ScalingWorkerCounts(Machine(12, 12, {{"performance", 6, 6, std::nullopt},
+                                             {"efficiency", 6, 6, std::nullopt}})) ==
         Counts({1, 2, 4, 6, 8, 12}));
   // Intel i9-13900K: 8 P with SMT + 16 E.
-  CHECK(ScalingWorkerCounts(Machine(32, 32, {{"performance", 8, 16},
-                                             {"efficiency", 16, 16}})) ==
+  CHECK(ScalingWorkerCounts(Machine(32, 32, {{"performance", 8, 16, std::nullopt},
+                                             {"efficiency", 16, 16, std::nullopt}})) ==
         Counts({1, 2, 4, 8, 16, 24, 32}));
   // AMD with SMT: 6 cores, 12 logical CPUs.
-  CHECK(ScalingWorkerCounts(Machine(12, 12, {{"uniform", 6, 12}})) ==
+  CHECK(ScalingWorkerCounts(Machine(12, 12, {{"uniform", 6, 12, std::nullopt}})) ==
         Counts({1, 2, 4, 6, 8, 12}));
   // A container that may use 3 of 16 CPUs: nothing above the usable count.
-  CHECK(ScalingWorkerCounts(Machine(16, 3, {{"uniform", 8, 16}})) ==
+  CHECK(ScalingWorkerCounts(Machine(16, 3, {{"uniform", 8, 16, std::nullopt}})) ==
         Counts({1, 2, 3}));
   // Unknown topology and a single CPU.
   CHECK(ScalingWorkerCounts(Machine(6, 6, {})) == Counts({1, 2, 4, 6}));
