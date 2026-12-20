@@ -34,7 +34,7 @@ sensor-fusion/
     ekf/         2D EKF (static and dynamic), scenario types, and accuracy metrics; 3D if time allows
     sim/         synthetic 2D drive that fills a scenario
   apps/report/   kitti_run: EKF on a KITTI drive for the filterpy comparison; batch_scaling: criterion 5
-  apps/cli/      future CLI entry point (apps/cli/main.cpp)
+  apps/cli/      sensor_fusion_cli: NMEA + IMU or KITTI to trajectory and metrics
   tests/
   docs/project.md
   docs/ua/project.md   Ukrainian specification
@@ -59,15 +59,50 @@ The EKF model, with its equations, state, noise, interface, both implementations
 
 ## Build
 
-The library is an interface target. Configuration succeeds; there is nothing to compile until the first headers and the CLI exist.
+The library is an interface target. Build the command-line and report programs with CMake.
 
 ```bash
 cmake -S . -B build
+cmake --build build
 ```
 
 Requires CMake 3.20 or newer and a C++20 compiler.
 
 Datasets stay on disk and are not committed. See [data/README.md](data/README.md).
+
+## Command line
+
+```bash
+cmake --build build --target sensor_fusion_cli
+./build/sensor_fusion_cli --help
+./build/sensor_fusion_cli --nmea position.nmea --imu motion.csv --out build/recording
+./build/sensor_fusion_cli --kitti path/to/drive/oxts --out build/kitti-cli
+ctest --test-dir build -R sensor_fusion_cli_tests --output-on-failure
+```
+
+### NMEA and IMU logs
+
+The NMEA log contains checksummed GGA and/or RMC sentences. The CLI skips corrupt sentences, unsupported types and records without a valid fix. It keeps the first valid fix at each timestamp, handles UTC midnight rollover and uses the first valid fix as the local east/north origin and time zero.
+
+The IMU log is a CSV with the header `t,ax,wz`. For example:
+
+```csv
+t,ax,wz
+0,0.04,0
+0.1,0.06,0.012
+```
+
+Use strictly increasing timestamps in seconds relative to the first valid NMEA fix. IMU samples may precede time zero. At least one fix must fall in the IMU time range. The CSV uses forward acceleration in m/s² and yaw rate in rad/s, with positive rotation to the left. The initial heading and speed default to zero. Set `--initial-yaw RAD` (east = 0, counterclockwise positive) and `--initial-speed M/S` when the recording starts in motion or with a known heading.
+
+### KITTI
+
+Pass the OXTS directory containing `timestamps.txt` and `data/`, or its parent drive directory. The first OXTS sample supplies the initial yaw and forward speed. The EKF uses the OXTS forward acceleration, yaw rate and projected positions. The position RMSE measures agreement with those same OXTS positions. Use the [KITTI report workflow](docs/kitti-scenario.md#running-the-comparison) for the comparison with noisy GNSS and a simulated outage.
+
+### Output and exit codes
+
+The output directory defaults to `build/cli`. The CLI writes `trajectory.csv` with one row per IMU sample and the header `t,east,north,yaw,v,std_east,std_north,updated`. The last column is `1` if the filter used at least one GNSS fix at that step. `metrics.json` records the source, sample count, duration, fix counts and updated-step count. `position_rmse_vs_oxts_m` is a number for KITTI and `null` for NMEA/IMU logs.
+
+The CLI leaves stdout empty and sends help, a short run summary and errors to stderr. Exit codes are `0` for success or help, `1` for input, EKF or output errors, and `2` for invalid arguments.
 
 ## Report
 

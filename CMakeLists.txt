@@ -99,6 +99,15 @@ add_test(NAME accuracy_tests
         -DWORK=${CMAKE_CURRENT_BINARY_DIR}/accuracy_tests
         -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/accuracy_tests.cmake)
 
+# CLI
+add_executable(sensor_fusion_cli apps/cli/main.cpp)
+target_link_libraries(sensor_fusion_cli PRIVATE sensor_fusion)
+add_test(NAME sensor_fusion_cli_tests
+    COMMAND ${CMAKE_COMMAND}
+        -DCLI=$<TARGET_FILE:sensor_fusion_cli>
+        -DWORK=${CMAKE_CURRENT_BINARY_DIR}/sensor_fusion_cli_tests
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_tests.cmake)
+
 # Benchmarks: criterion 4. Meaningful only in a Release build;
 # tools/report.py builds them in <build>/bench with CMAKE_BUILD_TYPE=Release. ekf_bench uses the SIMD path of include/matrix.
 # ekf_bench_scalar is the same source with MATRIX_USE_SIMD=0 and the
