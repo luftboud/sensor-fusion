@@ -1,7 +1,8 @@
 // Describes the CPU that batch_scaling runs on: operating system, ISA, model,
 // core classes (performance, efficiency or uniform), SMT and the number of
 // CPUs this process may use. macOS, Linux and Windows are detected; on other
-// systems only the logical CPU count is known.
+// systems only the logical CPU count is known. ScalingWorkerCounts picks the
+// worker counts batch_scaling measures on that machine.
 
 #ifndef SENSOR_FUSION_APPS_REPORT_MACHINE_INFO_H_
 #define SENSOR_FUSION_APPS_REPORT_MACHINE_INFO_H_
@@ -12,6 +13,7 @@
 #include <exception>
 #include <functional>
 #include <optional>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -25,7 +27,6 @@
 #include <cmath>
 #include <fstream>
 #include <map>
-#include <set>
 #include <sstream>
 #include <tuple>
 #elif defined(_WIN32)
@@ -438,6 +439,30 @@ inline MachineInfo DetectMachine() {
     });
   }
   return info;
+}
+
+// Powers of two up to the usable CPU count, plus the boundaries between core
+// kinds: the fastest class's physical cores, all physical cores, all logical
+// CPUs and the usable CPUs. Efficiency usually drops at one of these.
+inline std::vector<std::size_t> ScalingWorkerCounts(const MachineInfo& machine) {
+  const std::size_t usable = machine.usable_cpus;
+  std::set<std::size_t> counts{1, usable};
+  for (std::size_t count = 2; count < usable; count *= 2) {
+    counts.insert(count);
+  }
+  std::size_t physical = 0;
+  for (const CoreClass& group : machine.core_classes) {
+    physical += group.physical;
+  }
+  if (!machine.core_classes.empty()) {
+    counts.insert(machine.core_classes.front().physical);
+    counts.insert(physical);
+  }
+  counts.insert(machine.logical_cpus);
+  std::erase_if(counts, [usable](std::size_t count) {
+    return count == 0 || count > usable;
+  });
+  return {counts.begin(), counts.end()};
 }
 
 }  // namespace sensor_fusion
