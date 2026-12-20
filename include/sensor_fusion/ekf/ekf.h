@@ -22,24 +22,43 @@ struct EkfConfig {
   double initial_yaw_std = 0.2;       // Radians.
   double initial_speed_std = 1.0;     // Metres per second.
 
+  // Prior of the constant offsets of the two IMU channels. The filter
+  // subtracts the estimated offset from every sample. The default deviations
+  // are the bias a cheap IMU is specified with.
+  double initial_accel_bias = 0.0;       // m/s^2.
+  double initial_gyro_bias = 0.0;        // Rad/s.
+  double initial_accel_bias_std = 0.02;  // m/s^2.
+  double initial_gyro_bias_std = 0.002;  // Rad/s.
+
   // Process noise densities. Their squares times dt give the variances of
-  // the velocity and yaw increments over dt.
-  double accel_noise_density = 0.3;  // (m/s^2) / sqrt(Hz).
-  double gyro_noise_density = 0.03;  // (rad/s) / sqrt(Hz).
+  // the velocity and yaw increments over dt. For white noise with standard
+  // deviation sigma per sample and a sample every dt seconds the density is
+  // sigma * sqrt(dt). The defaults are the IMU of SyntheticConfig at 100 Hz:
+  // 0.05 m/s^2 and 0.005 rad/s per sample. Another IMU needs its own values.
+  double accel_noise_density = 0.005;  // (m/s^2) / sqrt(Hz).
+  double gyro_noise_density = 0.0005;  // (rad/s) / sqrt(Hz).
+  // Random walk of the biases. Their squares times dt give the variances of
+  // the bias increments over dt. The defaults let a bias move by about a
+  // tenth of its initial deviation in 100 s.
+  double accel_bias_walk = 2e-4;  // (m/s^2) / sqrt(s).
+  double gyro_bias_walk = 2e-5;   // (rad/s) / sqrt(s).
   // Metres per axis. Its square must be positive and finite in double.
   double gnss_position_std = 2.0;
 };
 
 namespace internal {
 
-// State order: east, north, yaw, speed. The 2D model has four states.
+// State order: east, north, yaw, speed, accelerometer bias, gyroscope bias.
 inline constexpr std::size_t kEast = 0;
 inline constexpr std::size_t kNorth = 1;
 inline constexpr std::size_t kYaw = 2;
 inline constexpr std::size_t kSpeed = 3;
-inline constexpr std::size_t kPlanarStateSize = 4;
-// Noise inputs in the prediction: speed increment and yaw increment.
-inline constexpr std::size_t kPlanarNoiseInputs = 2;
+inline constexpr std::size_t kAccelBias = 4;
+inline constexpr std::size_t kGyroBias = 5;
+inline constexpr std::size_t kPlanarStateSize = 6;
+// Noise inputs in the prediction: the increments of speed, yaw,
+// accelerometer bias and gyroscope bias.
+inline constexpr std::size_t kPlanarNoiseInputs = 4;
 
 // Matrix storage for the shared filter. Every shape the filter needs comes
 // from a policy, so the same algorithm runs on fixed or runtime sizes.
@@ -86,13 +105,19 @@ class PlanarEkfCore {
                          std::size_t state_size = kPlanarStateSize)
       : covariance_root_(Policy::MakeSquare(RequireStateSize(state_size))),
         state_(config.initial_state),
+        accel_bias_(config.initial_accel_bias),
+        gyro_bias_(config.initial_gyro_bias),
         accel_noise_density_(config.accel_noise_density),
         gyro_noise_density_(config.gyro_noise_density),
+        accel_bias_walk_(config.accel_bias_walk),
+        gyro_bias_walk_(config.gyro_bias_walk),
         gnss_position_std_(config.gnss_position_std) {
     const std::array deviations{
         config.initial_position_std, config.initial_yaw_std,
-        config.initial_speed_std, config.accel_noise_density,
-        config.gyro_noise_density, config.gnss_position_std,
+        config.initial_speed_std, config.initial_accel_bias_std,
+        config.initial_gyro_bias_std, config.accel_noise_density,
+        config.gyro_noise_density, config.accel_bias_walk,
+        config.gyro_bias_walk, config.gnss_position_std,
     };
     for (const double deviation : deviations) {
       if (deviation < 0.0 || !std::isfinite(deviation * deviation)) {
@@ -102,7 +127,8 @@ class PlanarEkfCore {
     if (gnss_position_std_ * gnss_position_std_ == 0.0 ||
         !std::isfinite(state_.east) ||
         !std::isfinite(state_.north) || !std::isfinite(state_.yaw) ||
-        !std::isfinite(state_.v)) {
+        !std::isfinite(state_.v) || !std::isfinite(accel_bias_) ||
+        !std::isfinite(gyro_bias_)) {
       throw std::invalid_argument(
           "EKF requires a finite initial state and positive GNSS variance");
     }
@@ -111,14 +137,16 @@ class PlanarEkfCore {
     covariance_root_(kNorth, kNorth) = config.initial_position_std;
     covariance_root_(kYaw, kYaw) = config.initial_yaw_std;
     covariance_root_(kSpeed, kSpeed) = config.initial_speed_std;
+    covariance_root_(kAccelBias, kAccelBias) = config.initial_accel_bias_std;
+    covariance_root_(kGyroBias, kGyroBias) = config.initial_gyro_bias_std;
   }
 
   void Predict(const PlanarImu& imu, double dt) {
     if (!std::isfinite(dt)) {
       throw std::overflow_error("EKF IMU time interval overflowed");
     }
-    const double delta_speed = imu.ax * dt;
-    const double delta_yaw = imu.wz * dt;
+    const double delta_speed = (imu.ax - accel_bias_) * dt;
+    const double delta_yaw = (imu.wz - gyro_bias_) * dt;
     const double yaw_mid = state_.yaw + (0.5 * delta_yaw);
     const double distance = (state_.v + (0.5 * delta_speed)) * dt;
     if (!std::isfinite(yaw_mid) || !std::isfinite(distance)) {
@@ -133,9 +161,18 @@ class PlanarEkfCore {
     transition(kNorth, kYaw) = distance * cos_yaw;
     transition(kEast, kSpeed) = dt * cos_yaw;
     transition(kNorth, kSpeed) = dt * sin_yaw;
+    // A bias error changes the speed or the yaw increment by -dt times
+    // itself, and the midpoint position by half of that increment.
+    transition(kSpeed, kAccelBias) = -dt;
+    transition(kYaw, kGyroBias) = -dt;
+    transition(kEast, kAccelBias) = -0.5 * dt * transition(kEast, kSpeed);
+    transition(kNorth, kAccelBias) = -0.5 * dt * transition(kNorth, kSpeed);
+    transition(kEast, kGyroBias) = -0.5 * dt * transition(kEast, kYaw);
+    transition(kNorth, kGyroBias) = -0.5 * dt * transition(kNorth, kYaw);
 
     // Differentiate the midpoint step with respect to the noisy increments
     // in speed and yaw. Each increment also affects the midpoint position.
+    // The random walk moves the biases only, from the next step on.
     auto noise_jacobian = Policy::MakeTall(n);
     noise_jacobian(kEast, 0) = 0.5 * transition(kEast, kSpeed);
     noise_jacobian(kNorth, 0) = 0.5 * transition(kNorth, kSpeed);
@@ -143,13 +180,17 @@ class PlanarEkfCore {
     noise_jacobian(kEast, 1) = 0.5 * transition(kEast, kYaw);
     noise_jacobian(kNorth, 1) = 0.5 * transition(kNorth, kYaw);
     noise_jacobian(kYaw, 1) = 1.0;
+    noise_jacobian(kAccelBias, 2) = 1.0;
+    noise_jacobian(kGyroBias, 3) = 1.0;
     const double root_dt = std::sqrt(dt);
-    const double speed_std = accel_noise_density_ * root_dt;
-    const double yaw_std = gyro_noise_density_ * root_dt;
+    const std::array<double, kPlanarNoiseInputs> increment_std{
+        accel_noise_density_ * root_dt, gyro_noise_density_ * root_dt,
+        accel_bias_walk_ * root_dt, gyro_bias_walk_ * root_dt};
     const auto propagated_root = transition * covariance_root_;
     for (std::size_t row = 0; row < n; ++row) {
-      noise_jacobian(row, 0) *= speed_std;
-      noise_jacobian(row, 1) *= yaw_std;
+      for (std::size_t col = 0; col < increment_std.size(); ++col) {
+        noise_jacobian(row, col) *= increment_std[col];
+      }
     }
     // [F L | G sqrt(Q)]: the noise columns are scaled by their standard
     // deviations, then rotated to keep a square factor of P.
@@ -191,13 +232,25 @@ class PlanarEkfCore {
         .std_east = StateStd(kEast),
         .std_north = StateStd(kNorth),
         .updated = updated,
+        .accel_bias = accel_bias_,
+        .gyro_bias = gyro_bias_,
     };
+  }
+
+  // Entry (row, col) of the covariance P = L L^T, in the state order above.
+  // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): P is symmetric.
+  [[nodiscard]] double Covariance(std::size_t row, std::size_t col) const {
+    double sum = 0.0;
+    for (std::size_t k = 0; k < covariance_root_.cols(); ++k) {
+      sum += covariance_root_(row, k) * covariance_root_(col, k);
+    }
+    return sum;
   }
 
  private:
   static std::size_t RequireStateSize(std::size_t state_size) {
     if (state_size != kPlanarStateSize) {
-      throw std::invalid_argument("EKF state size must be 4 for the 2D model");
+      throw std::invalid_argument("EKF state size must be 6 for the 2D model");
     }
     return state_size;
   }
@@ -230,7 +283,7 @@ class PlanarEkfCore {
       throw std::overflow_error("EKF GNSS innovation overflowed");
     }
     const std::array components{&state_.east, &state_.north, &state_.yaw,
-                                &state_.v};
+                                &state_.v,    &accel_bias_,  &gyro_bias_};
     for (std::size_t row = 0; row < n; ++row) {
       const double scaled_gain = correction(row + 1, 0);
       const double gain = scaled_gain / innovation_std;
@@ -254,7 +307,8 @@ class PlanarEkfCore {
 
   void CheckNumerics() const {
     if (!std::isfinite(state_.east) || !std::isfinite(state_.north) ||
-        !std::isfinite(state_.yaw) || !std::isfinite(state_.v)) {
+        !std::isfinite(state_.yaw) || !std::isfinite(state_.v) ||
+        !std::isfinite(accel_bias_) || !std::isfinite(gyro_bias_)) {
       throw std::overflow_error("EKF state became non-finite");
     }
     const double max_std = std::sqrt(std::numeric_limits<double>::max());
@@ -269,8 +323,12 @@ class PlanarEkfCore {
   // a very precise fix observes a direction with an almost singular prior.
   typename Policy::Square covariance_root_;
   State2d state_;
+  double accel_bias_;
+  double gyro_bias_;
   double accel_noise_density_;
   double gyro_noise_density_;
+  double accel_bias_walk_;
+  double gyro_bias_walk_;
   double gnss_position_std_;
 };
 

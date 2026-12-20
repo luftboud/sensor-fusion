@@ -56,8 +56,10 @@ constexpr std::size_t kMetricsSchema = 1;
 constexpr std::string_view kUsage =
     "usage: kitti_run --oxts DIR --gnss FILE --gnss-outage FILE [--out DIR]\n"
     "                 [--initial-position-std M] [--initial-yaw-std RAD]\n"
-    "                 [--initial-speed-std M/S] [--accel-noise-density X]\n"
-    "                 [--gyro-noise-density X] [--gnss-position-std M]\n"
+    "                 [--initial-speed-std M/S] [--initial-accel-bias-std X]\n"
+    "                 [--initial-gyro-bias-std X] [--accel-noise-density X]\n"
+    "                 [--gyro-noise-density X] [--accel-bias-walk X]\n"
+    "                 [--gyro-bias-walk X] [--gnss-position-std M]\n"
     "                 [--outage-start S] [--outage-length S]\n"
     "\n"
     "  --oxts DIR         KITTI oxts directory (timestamps.txt and data/)\n"
@@ -67,7 +69,8 @@ constexpr std::string_view kUsage =
     "  --outage-start S   start of the outage window, default 15 s\n"
     "  --outage-length S  length of the outage window, default 15 s\n"
     "\n"
-    "The filter flags default to EkfConfig. The initial state is the first\n"
+    "The filter flags default to PARAMS of ref_ekf.py, with both IMU biases\n"
+    "held at zero. The initial state is the first\n"
     "reference sample: east 0, north 0, the OXTS yaw and the forward speed.\n"
     "The outage window must match the one ref_ekf.py cut from the fixes:\n"
     "the outage file must hold every fix outside it and none inside.\n"
@@ -75,12 +78,27 @@ constexpr std::string_view kUsage =
     "kitti_metrics.json.\n"
     "Exit status: 0 done, 1 bad input data or write error, 2 bad arguments.\n";
 
+// The filter of foreign_impl/ref_ekf.py, which has no bias states yet. With
+// no bias deviation and no bias random walk the two bias states stay at zero
+// and the filter is the four-state model of ref_ekf.py. The defaults of
+// EkfConfig describe the IMU of the synthetic drive, not the one of KITTI.
+EkfConfig ReferenceConfig() {
+  return {
+      .initial_accel_bias_std = 0.0,
+      .initial_gyro_bias_std = 0.0,
+      .accel_noise_density = 0.3,
+      .gyro_noise_density = 0.03,
+      .accel_bias_walk = 0.0,
+      .gyro_bias_walk = 0.0,
+  };
+}
+
 struct Options {
   std::string oxts_dir;
   std::string gnss_path;
   std::string gnss_outage_path;
   std::string out_dir = "build/report/kitti";
-  EkfConfig config;
+  EkfConfig config = ReferenceConfig();
   // PARAMS["outage_start"] and PARAMS["outage_length"] in ref_ekf.py.
   double outage_start = 15.0;
   double outage_length = 15.0;
@@ -92,14 +110,20 @@ struct NumberFlag {
   double EkfConfig::*field;
 };
 
-constexpr std::array<NumberFlag, 6> kNumberFlags = {{
+constexpr std::array<NumberFlag, 10> kNumberFlags = {{
     {.name = "--initial-position-std",
      .field = &EkfConfig::initial_position_std},
     {.name = "--initial-yaw-std", .field = &EkfConfig::initial_yaw_std},
     {.name = "--initial-speed-std", .field = &EkfConfig::initial_speed_std},
+    {.name = "--initial-accel-bias-std",
+     .field = &EkfConfig::initial_accel_bias_std},
+    {.name = "--initial-gyro-bias-std",
+     .field = &EkfConfig::initial_gyro_bias_std},
     {.name = "--accel-noise-density",
      .field = &EkfConfig::accel_noise_density},
     {.name = "--gyro-noise-density", .field = &EkfConfig::gyro_noise_density},
+    {.name = "--accel-bias-walk", .field = &EkfConfig::accel_bias_walk},
+    {.name = "--gyro-bias-walk", .field = &EkfConfig::gyro_bias_walk},
     {.name = "--gnss-position-std", .field = &EkfConfig::gnss_position_std},
 }};
 

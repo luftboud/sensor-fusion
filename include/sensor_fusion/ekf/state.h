@@ -33,6 +33,9 @@ struct State2d {
 // square roots of the east and north diagonal entries of the filter
 // covariance. This record has a standard deviation for position only.
 //
+// accel_bias and gyro_bias are the IMU offsets the filter estimates beside
+// the state. The car does not have them, so they are not in State2d.
+//
 // updated is the filter's own report that it consumed a GNSS fix on this
 // IMU step. Scenario does not choose which step a fix belongs to. Several
 // fixes consumed on one step still leave updated true.
@@ -43,6 +46,8 @@ struct EkfEstimate {
   double std_north = 0.0;  // Metres, sqrt of the north covariance diagonal.
   // The filter consumed a GNSS fix on this IMU step.
   bool updated = false;
+  double accel_bias = 0.0;  // m/s^2, subtracted from PlanarImu::ax.
+  double gyro_bias = 0.0;   // Rad/s, subtracted from PlanarImu::wz.
 };
 
 }  // namespace sensor_fusion

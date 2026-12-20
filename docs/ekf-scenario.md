@@ -47,6 +47,7 @@ A stretch of the drive with no `GnssFix` samples is an outage. The outage is the
 | `t`, `state` | Time and the estimated `State2d` |
 | `std_east`, `std_north` | Metres, square roots of the east and north covariance diagonals |
 | `updated` | True when the filter consumed a GNSS fix on this IMU step |
+| `accel_bias`, `gyro_bias` | Estimated IMU offsets, m/s² and rad/s. The filter subtracts them from every sample |
 
 Position is the only part of the state with a standard deviation here. Several fixes consumed on one step still leave `updated` true.
 
