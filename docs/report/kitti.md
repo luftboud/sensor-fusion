@@ -27,8 +27,8 @@ filterpy 2.0.0; max |own - filterpy| per column.
 
 | Run | Rows | east | north | yaw | v | std_east | std_north |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| full | 447 | 5.7e-14 | 3.2e-14 | 4.4e-16 | 1.4e-14 | 3.1e-15 | 3.1e-15 |
-| outage | 447 | 5.7e-14 | 6e-14 | 1.1e-15 | 1.1e-14 | 1.8e-14 | 8.9e-15 |
+| full | 447 | 5.7e-14 | 3.9e-14 | 6.7e-16 | 1.4e-14 | 2.4e-15 | 2.4e-15 |
+| outage | 447 | 5.7e-14 | 5.5e-14 | 1.3e-15 | 1.1e-14 | 1.6e-14 | 5.3e-15 |
 
 ## Trajectories
 
