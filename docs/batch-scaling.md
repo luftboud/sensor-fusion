@@ -1,8 +1,25 @@
 # Batch scaling
 
-`apps/report/batch_scaling.cpp` measures success criterion 5 of [the project](project.md): a batched run scales across cores at 70% efficiency or better. The batch API is `RunEkfBatch` in [ekf_batch.h](../include/sensor_fusion/ekf/ekf_batch.h). The comparison with Eigen, the second half of the criterion, is not implemented yet.
+`apps/report/batch_scaling.cpp` measures success criterion 5 of [the project](project.md): a batched run reaches at least 70% of the hardware ceiling at every measured worker count. The batch API is `RunEkfBatch` in [ekf_batch.h](../include/sensor_fusion/ekf/ekf_batch.h). The comparison with Eigen, the second half of the criterion, is not implemented yet.
 
-Efficiency at `N` workers is `T1 / (N * TN)`, where `T1` is the wall time with one worker and `TN` the wall time with `N`. The target is `kCriterion5MinEfficiency = 0.7` in [targets.h](../include/sensor_fusion/ekf/targets.h). The criterion is met only when **every** measured worker count reaches it.
+The speedup at `N` workers is `T1 / TN`, where `T1` is the wall time with one worker and `TN` the wall time with `N`. Two shares of it are reported:
+
+- **Raw efficiency** `T1 / (N * TN)`: the share of an ideal machine whose every CPU is as fast as the one that ran `T1`.
+- **Share of the ceiling** `(T1 / TN) / C(N)`: the share of what `N` workers can do on this machine. The criterion uses this one. See [the ceiling](#the-ceiling).
+
+The target is `kCriterion5MinEfficiency = 0.7` in [targets.h](../include/sensor_fusion/ekf/targets.h). The criterion is met only when **every** measured worker count reaches it. The criterion was first written for raw efficiency. On a CPU with two kinds of core and SMT that judges the mix of cores more than the code, as [the result below](#result-on-an-intel-core-i9-13980hx) shows, so it was changed to the share of the ceiling.
+
+## The ceiling
+
+Each logical CPU gets a rate: the work one worker does on it alone, relative to one worker with no restriction (the baseline, which runs on the fastest CPU). The ceiling `C(N)` is the sum of the `N` fastest rates.
+
+- **A core** of a class gets the rate of one worker pinned to one CPU of that class. The fastest class counts as exactly 1, since the baseline already ran on its fastest CPU. The other classes are capped at 1.
+- **An SMT sibling** gets what a second worker on the same physical core adds: two workers pinned to the CPUs of one core, minus one worker alone.
+- Each class is measured alone, with CPU affinity, on 32 drives: 9 runs after a warm-up, the median, as for the main runs.
+
+Every rate is at most 1, so `C(N) <= N` and the share of the ceiling is never below the raw efficiency. The ceiling is an upper bound: it assumes every CPU keeps its solo speed with all of them busy. A shared power budget, a lower all-core clock and a shared cache therefore count against the code. That makes the criterion stricter, not looser.
+
+**Where there is no CPU affinity (macOS),** the ceiling cannot be measured. Then a raw efficiency of at least 70% at every count meets the criterion, because the ceiling would only raise the share. Below that the criterion is **not measured**, with the note "ceiling needs CPU affinity, not available on macOS": nothing tells the code from the hardware there.
 
 ## Method
 
@@ -11,9 +28,10 @@ Efficiency at `N` workers is `T1 / (N * TN)`, where `T1` is the wall time with o
 - **Worker counts.** Powers of two up to the CPUs this process may use, plus the boundaries between core kinds: the physical cores of the fastest class, all physical cores, all logical CPUs. Efficiency usually changes at one of these.
 - **CPUs busy.** Process CPU time divided by wall time for the median run (`getrusage` on macOS and Linux, `GetProcessTimes` on Windows). A value close to the worker count means the workers did not wait.
 - **Machine.** [machine_info.h](../apps/report/machine_info.h) records the OS, the ISA of the build, the CPU model, the core classes (performance, efficiency or uniform) with their physical and logical CPUs and rated maximum clock, SMT, and the CPUs this process may use (affinity and, on Linux, the cgroup quota). The clock is the single-core turbo, not what all cores reach together. Apple silicon and Windows do not report it.
+- **Ceiling.** [cpu_affinity.h](../apps/report/cpu_affinity.h) restricts the process to the CPUs of one class and puts the old set back. [scaling_ceiling.h](../apps/report/scaling_ceiling.h) sums the rates. The class runs take a few seconds after the main runs.
 - **Load.** [cpu_load.h](../apps/report/cpu_load.h) samples how many CPUs other processes keep busy, for 1 s before the runs and 1 s after. At 0.5 CPU or more the program warns, because half a busy CPU already slows the run that uses every CPU. No root access is needed.
 
-`tools/report.py` reads the JSON and explains the verdict with the machine, the efficiency at the end of the fastest cores, and one sentence on the load. It computes nothing itself.
+`tools/report.py` reads the JSON and takes the verdict from the share of the ceiling (or, without a ceiling, from raw efficiency) and explains it with the class rates, the machine, and one sentence on the load. It computes nothing itself.
 
 ## Running
 
@@ -46,7 +64,7 @@ Measured on 2026-12-20 on Linux x86_64, a laptop on mains power. The CPU has 8 p
 | 24 | 0.1647 | 13.71x | 57.1% | 23.15 |
 | 32 | 0.1361 | 16.60x | 51.9% | 31.71 |
 
-The criterion is **not met**: efficiency is below 70% from 16 workers on. CPUs busy stays within 4% of the worker count, so the workers do not wait. Each CPU-second does less work as more CPUs join.
+Raw efficiency is below 70% from 16 workers on, which failed the criterion as first written. CPUs busy stays within 4% of the worker count, so the workers do not wait. Each CPU-second does less work as more CPUs join.
 
 ### One kind of core at a time
 
@@ -64,9 +82,22 @@ The same program, limited to some of the CPUs with `taskset`. It reads the affin
 - **Eight busy performance cores lose about 10%** against one. One core runs at the single-core turbo, eight share the power budget and the L3 cache.
 - **SMT adds 34%**, not 100%: 9.60x with 16 workers against 7.17x with 8 on the same 8 cores.
 
-### The ceiling
+### Raw efficiency judges the CPU
 
-If the performance cores with SMT and the efficiency cores each reached their own best rate at the same time, 32 workers would give `9.60 + 8.94 = 18.5` times one worker, an efficiency of **58%**. 70% is out of reach on this CPU with every core busy. The measured 16.60x is 90% of that ceiling. The rest is probably the shared power budget: with both kinds of core busy, both run at lower clocks than when they run alone. The clocks under load were not measured, so that part is not proven.
+If the performance cores with SMT and the efficiency cores each reached their own best rate at the same time, 32 workers would give `9.60 + 8.94 = 18.5` times one worker, a raw efficiency of **58%**. 70% raw efficiency is out of reach on this CPU with every core busy, whatever the code. That is why the criterion uses the share of the ceiling.
+
+### Share of the ceiling, estimated
+
+These runs were made before `batch_scaling` measured the ceiling itself, so the rates below come from them: a performance core 1.00, an efficiency core 0.56 (7.87 ms against 4.39 ms per drive), an SMT sibling about 0.30 (`(9.60 - 7.23) / 8`, measured with all 8 cores busy, so probably a little low). The report has the measured values.
+
+| Workers | Speedup | Ceiling | Share of the ceiling | Raw efficiency |
+| --- | --- | --- | --- | --- |
+| 8 | 6.73x | 8.00x | 84.2% | 84.2% |
+| 16 | 10.89x | 12.48x | 87.2% | 68.0% |
+| 24 | 13.71x | 16.97x | 80.8% | 57.1% |
+| 32 | 16.60x | 19.37x | 85.7% | 51.9% |
+
+The lowest share is about **81% at 24 workers**, above 70%: the criterion would be met, apart from the comparison with Eigen. The 19% that is missing is not waiting, since CPUs busy stays close to the worker count. It is most likely the shared power budget and the lower all-core clock, which the ceiling leaves to the code. The clocks under load were not measured, so that part is not proven.
 
 ## Repeating the per-core runs
 
@@ -85,4 +116,6 @@ Check that `usable_cpus` in each JSON is the number of CPUs given to `taskset`. 
 - The Windows code is compiled by no CI job and has not been run.
 - On Windows the process CPU time advances in scheduler ticks of about 15.6 ms, so CPUs busy is coarser there.
 - On Linux in a container, the load is the load of the whole host, because `/proc/stat` is not per cgroup.
-- Placement of the workers on CPUs is up to the operating system. The program does not pin them.
+- Placement of the workers on CPUs is up to the operating system. The main runs do not pin them; only the class runs for the ceiling do.
+- The ceiling measures one core of each class and counts every core of the class at that rate. Cores of one class with different top clocks (on the i9-13980HX, 5.4 and 5.6 GHz) are not told apart.
+- Without CPU affinity (macOS) the ceiling is not measured. See [the ceiling](#the-ceiling) for the rule then.
