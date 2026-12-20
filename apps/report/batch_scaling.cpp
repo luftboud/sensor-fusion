@@ -16,11 +16,13 @@
 #include <ostream>
 #include <set>
 #include <span>
+#include <sstream>
 #include <stdexcept>
 #include <string_view>
 #include <utility>
 #include <vector>
 
+#include "cpu_load.h"
 #include "machine_info.h"
 #include "sensor_fusion/ekf/ekf_batch.h"
 #include "sensor_fusion/ekf/scenario.h"
@@ -45,6 +47,17 @@ namespace {
 constexpr std::string_view kUsage = "usage: batch_scaling [--out DIR]\n";
 constexpr std::size_t kMinDrives = 128;
 constexpr std::size_t kRepeats = 9;
+// Background load is sampled over this window before and after the runs.
+constexpr std::chrono::milliseconds kLoadWindow{1000};
+// Warn when other processes keep at least this many CPUs busy. Half a CPU
+// already slows the run that uses every CPU, whatever the CPU count.
+constexpr double kLoadLimitCpus = 0.5;
+
+struct Load {
+  std::optional<double> before_busy_cpus;
+  std::optional<double> after_busy_cpus;
+  bool warning = false;
+};
 
 struct Timing {
   double seconds = 0.0;
@@ -186,6 +199,44 @@ void WriteMachine(std::ostream& out, const MachineInfo& machine) {
   out << (machine.core_classes.empty() ? "]\n  },\n" : "\n    ]\n  },\n");
 }
 
+void WriteOptional(std::ostream& out, const std::optional<double>& value) {
+  if (value.has_value()) {
+    out << *value;
+  } else {
+    out << "null";
+  }
+}
+
+void WriteLoad(std::ostream& out, const Load& load) {
+  out << "  \"load\": {\"window_seconds\": "
+      << std::chrono::duration<double>(kLoadWindow).count()
+      << ", \"limit_busy_cpus\": " << kLoadLimitCpus
+      << ", \"before_busy_cpus\": ";
+  WriteOptional(out, load.before_busy_cpus);
+  out << ", \"after_busy_cpus\": ";
+  WriteOptional(out, load.after_busy_cpus);
+  out << ", \"warning\": " << (load.warning ? "true" : "false") << "},\n";
+}
+
+// Sets load.warning and prints a warning when the sample reaches the limit.
+void WarnAboutLoad(const std::optional<double>& busy_cpus, std::string_view when,
+                   std::size_t cpu_count, Load& load) {
+  if (!busy_cpus.has_value()) {
+    std::cerr << "batch_scaling: cannot sample cpu load " << when << " the runs\n";
+    return;
+  }
+  if (*busy_cpus < kLoadLimitCpus) {
+    return;
+  }
+  load.warning = true;
+  std::ostringstream message;
+  message << std::fixed << std::setprecision(1)
+          << "batch_scaling: warning: other processes kept " << *busy_cpus
+          << " of " << cpu_count << " CPUs busy " << when << " the runs (limit "
+          << kLoadLimitCpus << "); results at high worker counts may be low\n";
+  std::cerr << message.str();
+}
+
 void Run(const std::filesystem::path& out_dir) {
   const MachineInfo machine = DetectMachine();
   const std::size_t drive_count = std::max(kMinDrives, machine.usable_cpus);
@@ -202,11 +253,16 @@ void Run(const std::filesystem::path& out_dir) {
   }
 
   const auto counts = WorkerCounts(machine);
+  Load load;
+  load.before_busy_cpus = SampleBusyCpus(machine.logical_cpus, kLoadWindow);
+  WarnAboutLoad(load.before_busy_cpus, "before", machine.logical_cpus, load);
   std::vector<Timing> timings;
   timings.reserve(counts.size());
   for (const std::size_t workers : counts) {
     timings.push_back(MeasureMedian(drives, workers));
   }
+  load.after_busy_cpus = SampleBusyCpus(machine.logical_cpus, kLoadWindow);
+  WarnAboutLoad(load.after_busy_cpus, "after", machine.logical_cpus, load);
 
   std::filesystem::create_directories(out_dir);
   const auto path = out_dir / "batch_scaling.json";
@@ -215,6 +271,7 @@ void Run(const std::filesystem::path& out_dir) {
   json << std::setprecision(std::numeric_limits<double>::max_digits10)
        << "{\n  \"schema\": 2,\n  \"producer\": \"batch_scaling\",\n";
   WriteMachine(json, machine);
+  WriteLoad(json, load);
   json << "  \"available_workers\": " << machine.usable_cpus << ",\n"
        << "  \"drives\": " << drive_count << ",\n"
        << "  \"imu_steps_per_drive\": " << drives.front().imu.size() << ",\n"
@@ -228,11 +285,7 @@ void Run(const std::filesystem::path& out_dir) {
     json << "    {\"workers\": " << workers << ", \"seconds\": " << timing.seconds
          << ", \"speedup\": " << speedup << ", \"efficiency\": " << efficiency
          << ", \"busy_workers\": ";
-    if (timing.busy_workers.has_value()) {
-      json << *timing.busy_workers;
-    } else {
-      json << "null";
-    }
+    WriteOptional(json, timing.busy_workers);
     json << (workers == counts.back() ? "}\n" : "},\n");
   }
   json << "  ]\n}\n";
