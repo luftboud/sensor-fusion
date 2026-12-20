@@ -106,14 +106,15 @@ inline Scenario KittiScenario(const KittiReadResult& drive) {
 
   // ref_ekf.py: EARTH_RADIUS_M * np.cos(lat[0]) * (lon - lon[0]).
   const LocalProjection projection =
-      LocalProjection::FromRadians(lats[0], lons[0]);
+      LocalProjection::FromRadians({.lat = lats[0], .lon = lons[0]});
 
   scenario.imu.reserve(count);
   scenario.reference.reserve(count);
   for (std::size_t i = 0; i < count; ++i) {
     const OxtsRecord& record = drive.records[i];
     const double t = drive.samples[i].t;
-    const LocalCoordinates local = projection.ProjectRadians(lats[i], lons[i]);
+    const LocalCoordinates local =
+        projection.ProjectRadians({.lat = lats[i], .lon = lons[i]});
     scenario.imu.push_back(ToPlanarImu(t, record));
     scenario.reference.push_back({
         .t = t,
