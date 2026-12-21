@@ -124,8 +124,10 @@ string(TOUPPER "${CMAKE_BUILD_TYPE}" SENSOR_FUSION_BENCH_CONFIG)
 string(STRIP "${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_${SENSOR_FUSION_BENCH_CONFIG}}"
     SENSOR_FUSION_BENCH_FLAGS)
 
-function(sensor_fusion_add_bench name use_simd)
-    add_executable(${name} benchmarks/ekf_bench.cpp)
+# Every benchmark is built here, so that all of them share the flags, the
+# SIMD switch and the build description they write into their JSON.
+function(sensor_fusion_add_bench name source use_simd)
+    add_executable(${name} ${source})
     target_include_directories(${name} PRIVATE apps/report benchmarks)
     target_link_libraries(${name} PRIVATE sensor_fusion)
     set(flags "${SENSOR_FUSION_BENCH_FLAGS}")
@@ -145,5 +147,23 @@ function(sensor_fusion_add_bench name use_simd)
         "SF_BENCH_CXX_FLAGS=\"${flags}\"")
 endfunction()
 
-sensor_fusion_add_bench(ekf_bench 1)
-sensor_fusion_add_bench(ekf_bench_scalar 0)
+sensor_fusion_add_bench(ekf_bench benchmarks/ekf_bench.cpp 1)
+sensor_fusion_add_bench(ekf_bench_scalar benchmarks/ekf_bench.cpp 0)
+
+# Comparison with Eigen: criterion 5. Eigen is a reference, not a dependency
+# of the library, so only these two targets use it, and both are skipped when
+# CMake does not find it. eigen_bench runs the filter of ekf.h on Eigen
+# matrices beside our static and dynamic matrices; tools/report.py builds it
+# in <build>/bench with the benchmarks above.
+find_package(Eigen3 CONFIG QUIET)
+if(TARGET Eigen3::Eigen)
+    add_executable(eigen_ekf_tests tests/eigen_ekf_tests.cpp)
+    target_include_directories(eigen_ekf_tests PRIVATE benchmarks)
+    target_link_libraries(eigen_ekf_tests PRIVATE sensor_fusion Eigen3::Eigen)
+    add_test(NAME eigen_ekf_tests COMMAND eigen_ekf_tests)
+
+    sensor_fusion_add_bench(eigen_bench benchmarks/eigen_bench.cpp 1)
+    target_link_libraries(eigen_bench PRIVATE Eigen3::Eigen)
+else()
+    message(STATUS "Eigen3 not found: eigen_bench and eigen_ekf_tests are not built")
+endif()

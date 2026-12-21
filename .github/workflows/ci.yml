@@ -25,6 +25,9 @@ jobs:
             compiler: clang++
     steps:
       - uses: actions/checkout@v4
+      - name: Install Eigen
+        # Only eigen_bench and eigen_ekf_tests use it; see CMakeLists.txt.
+        run: sudo apt-get update && sudo apt-get install -y libeigen3-dev
       - name: Configure
         env:
           CXX_COMPILER: ${{ matrix.compiler }}
@@ -43,6 +46,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Install Eigen
+        # Only eigen_bench and eigen_ekf_tests use it; see CMakeLists.txt.
+        run: sudo apt-get update && sudo apt-get install -y libeigen3-dev
       - name: Configure
         run: >
           cmake -S . -B build

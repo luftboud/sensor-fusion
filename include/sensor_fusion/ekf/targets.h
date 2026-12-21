@@ -38,6 +38,12 @@ inline constexpr double kCriterion4MinStaticSpeedup = 1.0;
 // ceiling is never above the worker count.
 inline constexpr double kCriterion5MinEfficiency = 0.7;
 
+// Criterion 5, comparison with Eigen: the same filter on Eigen matrices
+// (benchmarks/eigen_ekf.h) agrees with the static filter within this bound,
+// over the state, the position standard deviations and the biases of the
+// synthetic drives. The same bound as criterion 1.
+inline constexpr double kCriterion5MaxEigenDifference = 1e-9;
+
 // Criterion 6: nmea_tests runs at least this fraction of the lines, and at
 // least this fraction of the branches, of include/sensor_fusion/io/nmea/.
 // Measured with llvm-cov source-based coverage. 0.95 is 95%.
