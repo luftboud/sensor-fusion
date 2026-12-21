@@ -602,6 +602,94 @@ void TestParseRmcRejectsStatusVAndCorruptFields() {
   }
 }
 
+// Each case below reaches one rejection that the tests above do not: the
+// coverage of criterion 6 counts every branch of nmea_sentences.h.
+void TestParseGgaRejectsRemainingCorruptFields() {
+  // A talker ID must be two upper-case letters.
+  for (const std::string_view bad_tag : {"gpGGA", "G1GGA", "GpGGA"}) {
+    const std::string body = std::string(bad_tag) + ",123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,";
+    CHECK(!ParseGga(body).has_value());
+  }
+  // Fifteen fields, but another sentence type.
+  CHECK(!ParseGga("GPXYZ,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,").has_value());
+
+  // Time: a non-digit in the minutes or seconds, a byte other than '.' after
+  // the seconds, a fraction byte below '0'.
+  for (const std::string_view bad_time : {"12a519", "1235a9", "123519x5", "123519,5", "123519.5-", "123519./"}) {
+    const std::string body = "GPGGA," + std::string(bad_time) + ",4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,";
+    CHECK(!ParseGga(body).has_value());
+  }
+
+  // Coordinates: a byte other than '.' after the minutes, a fraction byte
+  // below '0'.
+  for (const std::string_view bad_lat : {"4807x038", "4807.0-3", "4807./"}) {
+    const std::string body = "GPGGA,123519," + std::string(bad_lat) + ",N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,";
+    CHECK(!ParseGga(body).has_value());
+  }
+  CHECK(!ParseGga("GPGGA,123519,4807.038,N,01131x000,E,1,08,0.9,545.4,M,46.9,M,,").has_value());
+
+  // A count of satellites that does not fit in int.
+  CHECK(!ParseGga("GPGGA,123519,4807.038,N,01131.000,E,1,99999999999,0.9,545.4,M,46.9,M,,").has_value());
+
+  // More fields than SplitFields() keeps.
+  const std::string too_many = "GPGGA" + std::string(sensor_fusion::kMaxFields, ',');
+  CHECK(!ParseGga(too_many).has_value());
+}
+
+void TestParseAcceptsWholeNumbers() {
+  // Time and coordinates without a fraction, HDOP, speed and course without
+  // a decimal point.
+  const std::optional<GgaSentence> gga = ParseGga("GPGGA,123519,4807,N,01131,E,1,08,1,545.4,M,46.9,M,,");
+  CHECK(gga.has_value());
+  if (gga.has_value()) {
+    CHECK(Near(gga->latitude_deg, 48.0 + 7.0 / 60.0));
+    CHECK(Near(gga->longitude_deg, 11.0 + 31.0 / 60.0));
+    CHECK(gga->hdop == 1.0);
+  }
+  const std::optional<RmcSentence> rmc = ParseRmc("GPRMC,123519,A,4807.038,N,01131.000,E,22,84,230394,003.1,W");
+  CHECK(rmc.has_value());
+  if (rmc.has_value()) {
+    CHECK(rmc->speed_knots == 22.0);
+    CHECK(rmc->course_deg == 84.0);
+  }
+}
+
+void TestParseRmcRejectsRemainingCorruptFields() {
+  // Twelve fields, but another sentence type.
+  CHECK(!ParseRmc("GPXYZ,123519,A,4807.038,N,01131.000,E,022.4,084.4,230394,003.1,W").has_value());
+  // More fields than SplitFields() keeps.
+  const std::string too_many = "GPRMC" + std::string(sensor_fusion::kMaxFields, ',');
+  CHECK(!ParseRmc(too_many).has_value());
+}
+
+void TestProjectorRejectsRemainingInvalidFixes() {
+  constexpr double kNan = std::numeric_limits<double>::quiet_NaN();
+  NmeaGnssProjector projector;
+  // Every coordinate check, before and after the origin exists.
+  for (int pass = 0; pass < 2; ++pass) {
+    CHECK(!projector.ProjectFix(1000.0, kNan, 11.0).has_value());
+    CHECK(!projector.ProjectFix(1000.0, -91.0, 11.0).has_value());
+    CHECK(!projector.ProjectFix(1000.0, 48.0, kNan).has_value());
+    CHECK(!projector.ProjectFix(1000.0, 48.0, 181.0).has_value());
+    CHECK(!projector.ProjectFix(std::numeric_limits<double>::infinity(), 48.0, 11.0).has_value());
+    CHECK(projector.has_origin() == (pass == 1));
+    if (pass == 0) {
+      CHECK(projector.ProjectFix(1000.0, 48.0, 11.0).has_value());
+    }
+  }
+
+  // Parsed sentences are valid, but Push() also guards hand-made ones.
+  NmeaGnssProjector fresh;
+  GgaSentence gga;
+  gga.fix_quality = 0;
+  CHECK(!fresh.Push(gga).has_value());
+  RmcSentence rmc;
+  rmc.status = 'V';
+  CHECK(!fresh.Push(rmc).has_value());
+  CHECK(!fresh.PushSentence("GPGGA" + std::string(sensor_fusion::kMaxFields, ',')).has_value());
+  CHECK(!fresh.has_origin());
+}
+
 void TestProjectionMatchesKittiScenario() {
   // Build a two-point KITTI drive and verify NmeaGnssProjector gives the exact
   // same east/north values as KittiScenario().
@@ -750,6 +838,10 @@ int main() {
   TestParseGgaRejectsQualityZeroAndCorruptFields();
   TestParseRmcValid();
   TestParseRmcRejectsStatusVAndCorruptFields();
+  TestParseGgaRejectsRemainingCorruptFields();
+  TestParseAcceptsWholeNumbers();
+  TestParseRmcRejectsRemainingCorruptFields();
+  TestProjectorRejectsRemainingInvalidFixes();
   TestProjectionMatchesKittiScenario();
   TestProjectorOriginIgnoresInvalidAndHandlesMidnight();
   TestEndToEndNmeaStreamToGnssFixes();
