@@ -56,3 +56,14 @@ A step starts from a filter primed on 1000 IMU steps of the demo drive; every re
 | 6x6 | inverse | dynamic | 145.3 ± 1.6 | 178.2 ± 6.6 | 1.23x |
 
 The SIMD path covers `add`, `sub`, `scale`, the product (through `axpy`), the determinant and the inverse. A filter step also runs Givens rotations (`givens_reduce_row`), `hconcat`/`vconcat` and scalar code, which have no SIMD path, so the SIMD effect on a whole step can be smaller than on the matrix operations.
+
+## Profiling (Predict and Update)
+
+Instruction-level profiling (`valgrind --tool=callgrind` on the `g++ -O3 -DNDEBUG` build) shows where each step spends its time the most.
+
+- **Static `Predict` (7,397 `Ir`/call):** `givens_reduce_row` takes 63.8% (mostly `std::hypot` in `libm`), `CheckNumerics` / `RowNorm` 18.4% (30 `std::hypot` calls), and `operator*` 7.1%.
+- **Static `Update` (3,702 `Ir`/call):** `RowNorm` + `std::hypot` (`StateStd` and `CheckNumerics`, 40 `std::hypot` calls) take 51.6%, and `CorrectPosition` takes 47.9%.
+- **Dynamic `Predict` (12,606 `Ir`/call, 1.70x `Ir`):** `givens_reduce_row` (45.0%), recursive `RowNorm` (24.4%), non-unrolled `operator*` (15.2%), and 4 heap allocations per step.
+- **Dynamic `Update` (9,620 `Ir`/call, 2.60x `Ir`):** `CorrectPosition` rises to 70.5% due to 12 heap allocations (`malloc`/`free` + `memset`, ~21% of `Update`) and dynamic `hconcat`/`vconcat` (17.0%).
+
+**Conclusion:** `std::hypot` is the main bottleneck in the static filter (~40% of `Predict` and ~48% of `Update` instructions), while the dynamic filter's 1.70x (`Predict`) and 2.60x (`Update`) instruction overhead comes from heap allocations (12 per `Update` vs 4 per `Predict`) and lost compile-time unrolling.
