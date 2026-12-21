@@ -4,7 +4,8 @@
 
     This script computes no criterion formula. The numbers come from the C++
     programs (apps/report/accuracy.cpp, apps/report/kitti_run.cpp,
-    apps/report/batch_scaling.cpp and benchmarks/ekf_bench.cpp) and from
+    apps/report/batch_scaling.cpp, benchmarks/ekf_bench.cpp and
+    benchmarks/eigen_bench.cpp) and from
     foreign_impl/ref_ekf.py. The
     targets come from include/sensor_fusion/ekf/targets.h. The script runs the
     programs, reads their JSON, compares the numbers with the targets and
@@ -21,7 +22,8 @@
 
     Writes docs/report/summary.md, docs/report/accuracy.md,
     docs/report/kitti.md and docs/report/benchmarks.md, and prints one table.
-    The benchmarks are built in a separate Release tree, <build>/bench. The
+    The benchmarks are built in a separate Release tree, <build>/bench;
+    eigen_bench only when CMake finds Eigen there. The
     raw JSON stays in <build>/report/. Exit status: 0 the report was made, 1 the build failed or
     the script itself failed; with --strict, also 1 when a criterion is not met.
 """
@@ -162,7 +164,7 @@ def cmake_cache(build_dir):
     except OSError:
         return values
     for line in text.splitlines():
-        match = re.match(r"^([A-Za-z_]+):[A-Z]+=(.*)$", line)
+        match = re.match(r"^([A-Za-z0-9_]+):[A-Z]+=(.*)$", line)
         if match:
             values[match.group(1)] = match.group(2)
     return values
@@ -563,11 +565,47 @@ def criterion_4(benches, tests, scaling, targets):
     return Criterion("4", target, measured, status, source, "; ".join(parts))
 
 
-def criterion_5(scaling, targets):
+def eigen_valid(eigen):
+    return eigen is not None and eigen.get("producer") == "eigen_bench" \
+        and eigen.get("schema") == 1
+
+
+def eigen_verdict(eigen, reason, targets):
+    """The Eigen half of criterion 5: (status, text). status is MET when the
+    filters on Eigen matrices agree with ours and the times were measured in
+    an optimized build, NOT_MET when they do not agree, and None when the
+    comparison did not run."""
+    bound = targets.get("kCriterion5MaxEigenDifference")
+    if bound is None:
+        return None, "kCriterion5MaxEigenDifference is missing from targets.h"
+    if eigen is None:
+        return None, f"Eigen comparison did not run: {reason or 'no eigen_bench.json'}"
+    if not eigen_valid(eigen):
+        return None, "eigen_bench.json has an unknown producer or schema"
+    if not eigen["build"]["optimized"]:
+        return None, "eigen_bench was not built as an optimized Release build"
+    differences = eigen["agreement"]["max_difference"]
+    if any(value is None or value > bound for value in differences.values()):
+        shown = ", ".join(f"{name} {value if value is not None else 'not finite'}"
+                          for name, value in differences.items())
+        return NOT_MET, f"the filter on Eigen matrices differs from ours: {shown}; bound {bound:g}"
+    steps = {(row["matrices"], row["op"]): row["ns"]["mean"] for row in eigen["steps"]}
+    times_text = "; ".join(
+        f"{op} {steps[('static', op)]:.0f} ns static, "
+        f"{steps[('eigen_fixed', op)]:.0f} ns Eigen fixed "
+        f"({times(steps[('eigen_fixed', op)] / steps[('static', op)])})"
+        for op in ("predict", "update"))
+    largest = max(differences.values())
+    return MET, (f"Eigen {eigen['eigen']['version']} ({eigen['eigen']['simd']}): "
+                 f"{times_text}; same filter within {largest:.1e} over "
+                 f"{eigen['agreement']['seeds']} drives; see benchmarks.md")
+
+
+def criterion_5(scaling, targets, eigen, eigen_reason):
     bound = targets.get("kCriterion5MinEfficiency")
     target = (f">= {bound * 100:g}% of the hardware ceiling; vs Eigen"
               if bound is not None else "?")
-    source = "batch_scaling.json"
+    source = "batch_scaling.json, eigen_bench.json"
     if bound is None:
         return Criterion("5", target, "n/a", NOT_RUN, "targets.h",
                          "kCriterion5MinEfficiency is missing from targets.h")
@@ -589,7 +627,7 @@ def criterion_5(scaling, targets):
         lowest = min(runs, key=lambda run: run["ceiling_efficiency"])
         measured = (f"min {percent(lowest['ceiling_efficiency'])} of the ceiling "
                     f"at {lowest['workers']} workers")
-        status = PARTIAL if lowest["ceiling_efficiency"] >= bound else NOT_MET
+        status = MET if lowest["ceiling_efficiency"] >= bound else NOT_MET
         parts.append(f"{times(lowest['speedup'])} of a {times(lowest['ceiling_speedup'])} "
                      f"ceiling with {lowest['workers']} workers")
         parts.append(raw_text)
@@ -600,7 +638,7 @@ def criterion_5(scaling, targets):
         # nothing tells the code from the hardware.
         measured = f"raw min {percent(raw['efficiency'])} at {raw['workers']} workers"
         if raw["efficiency"] >= bound:
-            status = PARTIAL
+            status = MET
             parts.append("raw efficiency meets the target, so the share of the "
                          "ceiling does too")
         else:
@@ -611,7 +649,14 @@ def criterion_5(scaling, targets):
     parts.append(machine_text(scaling["machine"]))
     load = load_text(scaling).rstrip(".")
     parts.append(load[:1].lower() + load[1:])
-    parts.append("Eigen comparison pending")
+    eigen_status, eigen_text = eigen_verdict(eigen, eigen_reason, targets)
+    parts.append(eigen_text)
+    # Both halves have to pass. A comparison that did not run leaves the
+    # criterion partial at best.
+    if NOT_MET in (status, eigen_status):
+        status = NOT_MET
+    elif status == MET and eigen_status is None:
+        status = PARTIAL
     return Criterion("5", target, measured, status, source, "; ".join(parts))
 
 
@@ -651,7 +696,7 @@ def criterion_6(tests, coverage, coverage_reason, targets):
                      "ctest.xml, nmea_coverage.json", note)
 
 
-def criterion_7(figure):
+def criterion_7(figure, targets, eigen, eigen_reason):
     target = "docs, CLI, 3-trajectory figure, report"
     parts = {
         "CLI apps/cli/main.cpp": (ROOT / "apps/cli/main.cpp").is_file(),
@@ -663,14 +708,20 @@ def criterion_7(figure):
     measured = f"{len(present)}/{len(parts)} parts"
     status = MET if not missing else PARTIAL if present else NOT_MET
     note = "missing: " + ", ".join(missing) if missing else ""
-    note += ("; " if note else "") + "Eigen measurements pending"
-    if status == MET:
-        status = PARTIAL  # The report has only the batch scaling table.
+    # The report includes the comparison with Eigen. It counts only when it ran
+    # and passed, with the same verdict as criterion 5, not when its JSON is
+    # merely well formed.
+    eigen_status, eigen_text = eigen_verdict(eigen, eigen_reason, targets)
+    if eigen_status != MET:
+        label = "Eigen measurements pending" if eigen_status is None else "Eigen comparison not met"
+        note += ("; " if note else "") + f"{label}: {eigen_text}"
+        if status == MET:
+            status = PARTIAL
     return Criterion("7", target, measured, status, "files", note)
 
 
 def evaluate(targets, accuracy, compare, tests, coverage, coverage_reason, figure,
-             scaling, benches):
+             scaling, benches, eigen, eigen_reason):
     return [
         criterion_1(compare, targets),
         criterion_from_accuracy(
@@ -680,9 +731,9 @@ def evaluate(targets, accuracy, compare, tests, coverage, coverage_reason, figur
             "3", accuracy, targets, "kCriterion3MinRatio", times,
             lambda bound: f">= {bound:g}x at reacquisition"),
         criterion_4(benches, tests, scaling, targets),
-        criterion_5(scaling, targets),
+        criterion_5(scaling, targets, eigen, eigen_reason),
         criterion_6(tests, coverage, coverage_reason, targets),
-        criterion_7(figure),
+        criterion_7(figure, targets, eigen, eigen_reason),
     ]
 
 
@@ -937,7 +988,8 @@ def summary_md(env, criteria, tests, steps, scaling):
              "Details: [accuracy.md](accuracy.md) (synthetic drive, criteria 2 "
              "and 3), [kitti.md](kitti.md) (KITTI drive, criterion 1 and "
              "information metrics) and [benchmarks.md](benchmarks.md) (filter "
-             "step and matrix operations, criterion 4).", ""]
+             "step and matrix operations, criterion 4; comparison with Eigen, "
+             "criterion 5).", ""]
     parts += scaling_md(scaling) + ["## Tests", ""]
     if tests:
         parts.append(md_table(("Test", "Result"), sorted(tests.items())))
@@ -1048,7 +1100,72 @@ def kitti_md(metrics, compare, reason, has_figure=False):
     return "\n".join(parts) + "\n"
 
 
-def benchmarks_md(benches, reason):
+def benchmarks_md(benches, reason, eigen, eigen_reason):
+    return ekf_bench_md(benches, reason).rstrip("\n") + "\n\n" + eigen_md(eigen, eigen_reason)
+
+
+def eigen_md(eigen, reason):
+    parts = ["## Comparison with Eigen", "",
+             "Criterion 5. Program `eigen_bench`, built from "
+             "`benchmarks/eigen_bench.cpp` in the same Release tree when CMake "
+             "finds Eigen. The four filters are the same `PlanarEkfCore` code on "
+             "different matrices: `static` and `dynamic` from `include/matrix`, "
+             "`eigen_fixed` and `eigen_dynamic` from Eigen through "
+             "`benchmarks/eigen_ekf.h`, so the times differ only by the matrix "
+             "library. All four are measured in one run, with the plan of "
+             "`ekf_bench`.", ""]
+    if not eigen_valid(eigen):
+        return "\n".join(parts + [f"The comparison did not run: {reason or 'invalid JSON'}.", ""])
+    build = eigen["build"]
+    conditions = [
+        ("CPU", machine_text(eigen["machine"])),
+        ("Eigen", f"{eigen['eigen']['version']}, SIMD: {eigen['eigen']['simd']}"),
+        ("include/matrix SIMD", f"{eigen['simd']['backend']}, "
+                                f"{eigen['simd']['doubles_per_register']} double(s) per register"),
+        ("compiler", build["compiler"]),
+        ("flags", f"`{build['flags']}`" if build["flags"] else "(none)"),
+        ("build type", build["type"] or "(none)"),
+        ("auto-vectorization", "on" if build.get("autovectorization", True) else "off"),
+    ]
+    differences = eigen["agreement"]["max_difference"]
+    agreement = ", ".join(f"`{name}` {value:.1e}" if value is not None else f"`{name}` not finite"
+                          for name, value in differences.items())
+    kinds = ("static", "dynamic", "eigen_fixed", "eigen_dynamic")
+    header = ("static, ns", "dynamic, ns", "Eigen fixed, ns", "Eigen dynamic, ns",
+              "Eigen fixed / static", "Eigen dynamic / dynamic")
+
+    def stats(row):
+        return f"{row['ns']['mean']:.1f} ± {row['ns']['stddev']:.1f}"
+
+    def table_row(rows):
+        return [stats(rows[kind]) for kind in kinds] + [
+            times(rows["eigen_fixed"]["ns"]["mean"] / rows["static"]["ns"]["mean"]),
+            times(rows["eigen_dynamic"]["ns"]["mean"] / rows["dynamic"]["ns"]["mean"])]
+
+    def grouped(key, group):
+        result = {}
+        for row in eigen[key]:
+            result.setdefault(group(row), {})[row["matrices"]] = row
+        return result
+
+    step_rows = [[op] + table_row(rows)
+                 for op, rows in grouped("steps", lambda row: row["op"]).items()]
+    op_rows = [[f"{size}x{size}", op] + table_row(rows)
+               for (size, op), rows in grouped(
+                   "matrix_ops", lambda row: (row["size"], row["op"])).items()]
+    parts += ["### Conditions", "", md_table(("Key", "Value"), conditions), "",
+              f"Agreement with the static filter over {eigen['agreement']['seeds']} "
+              f"synthetic drives, largest absolute difference of the state, the "
+              f"position standard deviations and the biases: {agreement}.", "",
+              f"### One filter step ({eigen['state_size']} states)", "",
+              md_table(("Step",) + header, step_rows), "",
+              "A ratio above 1x means that Eigen is slower.", "",
+              "### Matrix operations", "",
+              md_table(("Size", "Operation") + header, op_rows), ""]
+    return "\n".join(parts)
+
+
+def ekf_bench_md(benches, reason):
     parts = [GENERATED, "", "# Filter step and matrix benchmarks", "",
              "Criterion 4. Programs `ekf_bench` (SIMD path of `include/matrix`) and "
              "`ekf_bench_scalar` (`MATRIX_USE_SIMD=0`, compiler auto-vectorization "
@@ -1279,6 +1396,7 @@ def main():
                       "scalar": bench_dir / "ekf_bench_scalar"}
     bench_out = out / "ekf_bench"
     bench_reason = ""
+    bench_configured = False
     bench_built = not args.skip_build
     if args.skip_build:
         bench_built = all(program.is_file() for program in bench_programs.values())
@@ -1291,7 +1409,8 @@ def main():
         compiler = cmake_cache(build_dir).get("CMAKE_CXX_COMPILER")
         if compiler:
             configure_bench.append(f"-DCMAKE_CXX_COMPILER={compiler}")
-        if run_step(steps, "bench configure", configure_bench).ok:
+        bench_configured = run_step(steps, "bench configure", configure_bench).ok
+        if bench_configured:
             bench_built = run_step(steps, "bench build", [
                 "cmake", "--build", bench_dir, "--parallel",
                 "--target", "ekf_bench", "ekf_bench_scalar"]).ok
@@ -1313,10 +1432,35 @@ def main():
         elif not bench_reason:
             bench_reason = f"{program.name} failed"
 
-    # 6. Verdicts and output.
+    # 6. Comparison with Eigen: criterion 5. eigen_bench is in the same
+    # Release tree, and CMake defines it only when it finds Eigen.
+    eigen = None
+    eigen_program = bench_dir / "eigen_bench"
+    eigen_reason = ""
+    if args.skip_build:
+        if not eigen_program.is_file():
+            eigen_reason = "--skip-build and no eigen_bench in the Release benchmark build"
+    elif not bench_configured:
+        eigen_reason = "the Release benchmark configure failed"
+    elif cmake_cache(bench_dir).get("Eigen3_DIR", "NOTFOUND").endswith("NOTFOUND"):
+        eigen_reason = "CMake did not find Eigen3"
+    elif not run_step(steps, "eigen build", [
+            "cmake", "--build", bench_dir, "--parallel", "--target", "eigen_bench"]).ok:
+        eigen_reason = "the eigen_bench build failed"
+    if eigen_reason:
+        skip_step(steps, "eigen_bench", eigen_reason)
+    else:
+        eigen_json = bench_out / "eigen_bench.json"
+        remove(eigen_json)
+        if run_step(steps, "eigen_bench", [eigen_program, "--out", bench_out]).ok:
+            eigen = read_json(eigen_json)
+        else:
+            eigen_reason = "eigen_bench failed"
+
+    # 7. Verdicts and output.
     targets = read_targets()
     criteria = evaluate(targets, accuracy, compare, tests, coverage,
-                        coverage_reason, figure, scaling, benches)
+                        coverage_reason, figure, scaling, benches, eigen, eigen_reason)
     env = environment(build_dir, args.python, scaling)
     failed_steps = [s.name for s in steps if s.status == "failed"]
 
@@ -1329,7 +1473,7 @@ def main():
         (DOCS_REPORT / "kitti.md").write_text(
             kitti_md(metrics, compare, kitti_reason,
                      has_figure=figure is not None and figure.is_file()))
-        (DOCS_REPORT / "benchmarks.md").write_text(benchmarks_md(benches, bench_reason))
+        (DOCS_REPORT / "benchmarks.md").write_text(benchmarks_md(benches, bench_reason, eigen, eigen_reason))
         docs = (f"{DOCS_REPORT.relative_to(ROOT)}/summary.md, accuracy.md, kitti.md, "
                 "benchmarks.md")
     UI.final(env, criteria, failed_steps, docs)
