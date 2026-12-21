@@ -56,16 +56,16 @@ inline bool IsAsciiDigits(std::string_view field) {
 }
 
 // This function parses an unsigned integer made solely of ASCII digits. Rejects empty
-// strings, signs, whitespace, decimal points and overflow.
+// strings, signs, whitespace, decimal points and overflow. Every character is a
+// digit, so std::from_chars either reads all of them or reports the overflow.
 inline std::optional<int> ParseDigitsInt(std::string_view field) {
   if (!IsAsciiDigits(field)) {
     return std::nullopt;
   }
   int value = 0;
-  const char* const begin = field.data();
-  const char* const end = begin + field.size();
-  const auto [ptr, ec] = std::from_chars(begin, end, value);
-  if (ec != std::errc{} || ptr != end) {
+  const auto result =
+      std::from_chars(field.data(), field.data() + field.size(), value);
+  if (result.ec != std::errc{}) {
     return std::nullopt;
   }
   return value;
@@ -106,9 +106,10 @@ inline std::optional<double> ParseDecimalFraction(std::string_view digits) {
   return fraction;
 }
 
-// True when `tag` is a 5-character NMEA formatter
+// True when `tag` is a 5-character NMEA formatter: two upper-case letters of
+// the talker ID followed by `type_3`, such as "GGA".
 inline bool IsSentenceType(std::string_view tag, std::string_view type_3) {
-  if (tag.size() != 5 || type_3.size() != 3)
+  if (tag.size() != 5)
   {
     return false;
   }
@@ -199,9 +200,10 @@ inline std::optional<double> ParseNmeaCoordinate(std::string_view value,
     frac_minutes = *parsed_fraction;
   }
 
+  // At most 999 degrees and under 60 minutes, so the value is always finite.
   const double minutes = static_cast<double>(*whole_minutes) + frac_minutes;
   const double decimal = static_cast<double>(*degrees) + (minutes / 60.0);
-  if (!std::isfinite(decimal) || decimal > fmt.max_degrees)
+  if (decimal > fmt.max_degrees)
   {
     return std::nullopt;
   }

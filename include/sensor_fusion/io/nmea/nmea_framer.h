@@ -41,50 +41,51 @@ class NmeaParser {
       return false;
     }
 
-    switch (state_) {
-      case State::kWaitingChar:
-        return false;
+    // An if chain rather than a switch: a switch over all four states keeps an
+    // implicit default that no byte can reach.
+    if (state_ == State::kWaitingChar) {
+      return false;
+    }
 
-      case State::kInnerChar:
-        if (byte == '*') {
-          expected_checksum_digits_ = 0;
-          expected_checksum_ = 0;
-          state_ = State::kCheckStarChar;
-        } else if (size_ < buffer_.size() && IsPrintableAscii(byte)) {
-          buffer_[size_] = static_cast<char>(byte);
-          ++size_;
-          checksum_ ^= byte;
-        } else {
-          state_ = State::kWaitingChar;
-        }
-        return false;
+    if (state_ == State::kInnerChar) {
+      if (byte == '*') {
+        expected_checksum_digits_ = 0;
+        expected_checksum_ = 0;
+        state_ = State::kCheckStarChar;
+      } else if (size_ < buffer_.size() && IsPrintableAscii(byte)) {
+        buffer_[size_] = static_cast<char>(byte);
+        ++size_;
+        checksum_ ^= byte;
+      } else {
+        state_ = State::kWaitingChar;
+      }
+      return false;
+    }
 
-      case State::kCheckStarChar: {
-        const int value = HexValue(static_cast<char>(byte));
-        if (value < 0) {
-          state_ = State::kWaitingChar;
-          return false;
-        }
-        if (expected_checksum_digits_ == 0) {
-          expected_checksum_ = static_cast<std::uint8_t>(value * 16);
-        } else {
-          expected_checksum_ =
-              static_cast<std::uint8_t>(expected_checksum_ + value);
-          state_ = State::kNewRowChar;
-        }
-        ++expected_checksum_digits_;
+    if (state_ == State::kCheckStarChar) {
+      const int value = HexValue(static_cast<char>(byte));
+      if (value < 0) {
+        state_ = State::kWaitingChar;
         return false;
       }
+      if (expected_checksum_digits_ == 0) {
+        expected_checksum_ = static_cast<std::uint8_t>(value * 16);
+      } else {
+        expected_checksum_ =
+            static_cast<std::uint8_t>(expected_checksum_ + value);
+        state_ = State::kNewRowChar;
+      }
+      ++expected_checksum_digits_;
+      return false;
+    }
 
-      case State::kNewRowChar:
-        if (byte == '\r') {
-          return false;
-        }
-        state_ = State::kWaitingChar;
-        if (byte == '\n') {
-          return checksum_ == expected_checksum_;
-        }
-        return false;
+    // State::kNewRowChar: skip '\r' and compare the checksums on '\n'.
+    if (byte == '\r') {
+      return false;
+    }
+    state_ = State::kWaitingChar;
+    if (byte == '\n') {
+      return checksum_ == expected_checksum_;
     }
     return false;
   }
