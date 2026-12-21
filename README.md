@@ -4,7 +4,7 @@ A header-only C++20 library that fuses GNSS and IMU measurements with an extende
 
 Cheap GNSS receivers are off by several meters and drop out in tunnels, dense streets, and under interference. An IMU keeps producing data, but its estimate drifts. Between satellite fixes the filter integrates the IMU; each GNSS update removes the drift that has built up. The aim is to hold position through outages of tens of seconds.
 
-Matrix sizes in the filter core are known at compile time, so the library is also a place to compare modern C++ approaches: a hand-written static-size matrix library against dynamic matrices, SIMD, and a batched parallel run. Eigen and filterpy are correctness and speed references. They are not build dependencies.
+Matrix sizes in the filter core are known at compile time, so the library is also a place to compare modern C++ approaches: a hand-written static-size matrix library against dynamic matrices, SIMD, and a batched parallel run. Eigen and filterpy are correctness and speed references. They are not dependencies of the library.
 
 The full project specification, week plan, and success criteria are in [docs/project.md](docs/project.md). The Ukrainian version is [docs/ua/project.md](docs/ua/project.md).
 
@@ -35,6 +35,7 @@ sensor-fusion/
     sim/         synthetic 2D drive that fills a scenario
   apps/report/   kitti_run: EKF on a KITTI drive for the filterpy comparison; batch_scaling: criterion 5
   apps/cli/      sensor_fusion_cli: NMEA + IMU or KITTI to trajectory and metrics
+  benchmarks/    ekf_bench: criterion 4; eigen_bench: the comparison with Eigen of criterion 5
   tests/
   docs/project.md
   docs/ua/project.md   Ukrainian specification
@@ -52,12 +53,14 @@ sensor-fusion/
   docs/ua/metrics.md   accuracy metrics, in Ukrainian
   docs/batch-scaling.md      batch scaling: method and measurements
   docs/ua/batch-scaling.md   batch scaling, in Ukrainian
+  docs/eigen-comparison.md      the filter on Eigen matrices: method and measurements
+  docs/ua/eigen-comparison.md   comparison with Eigen, in Ukrainian
   data/README.md
 ```
 
 The EKF model, with its equations, state, noise, interface, both implementations, and known limits, is on one page: [docs/ekf-model.md](docs/ekf-model.md). The Ukrainian version is [docs/ua/ekf-model.md](docs/ua/ekf-model.md).
 
-`benchmarks/` (weeks 7–8) is not in the tree yet. It will be added with that work. Python lives in `foreign_impl/ref_ekf.py` (the filterpy reference) and `tools/` (the report script and the KITTI survey).
+Python lives in `foreign_impl/ref_ekf.py` (the filterpy reference) and `tools/` (the report script and the KITTI survey).
 
 ## Build
 
@@ -68,7 +71,7 @@ cmake -S . -B build
 cmake --build build
 ```
 
-Requires CMake 3.20 or newer and a C++20 compiler.
+Requires CMake 3.20 or newer and a C++20 compiler. [Eigen](https://eigen.tuxfamily.org) is optional: with it (`brew install eigen` or `sudo apt-get install libeigen3-dev`) CMake also builds `eigen_bench` and `eigen_ekf_tests` for the comparison of criterion 5, see [docs/eigen-comparison.md](docs/eigen-comparison.md).
 
 Datasets stay on disk and are not committed. See [data/README.md](data/README.md).
 
