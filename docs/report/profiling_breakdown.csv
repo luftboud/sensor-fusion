@@ -1,0 +1,17 @@
+step,matrices,total_ir_per_call,category,percent_ir
+predict,static,7397,givens_reduce_row,63.8
+predict,static,7397,RowNorm / CheckNumerics,18.4
+predict,static,7397,operator* (6x6),7.1
+predict,static,7397,Other (sincos / setup),10.7
+predict,dynamic,12606,givens_reduce_row,45.0
+predict,dynamic,12606,RowNorm / CheckNumerics,24.4
+predict,dynamic,12606,operator* (6x6),15.2
+predict,dynamic,12606,hconcat & heap allocs,12.0
+predict,dynamic,12606,Other (sincos / setup),3.4
+update,static,3702,RowNorm / CheckNumerics,51.6
+update,static,3702,CorrectPosition (givens / concat / fma),47.9
+update,static,3702,Other,0.5
+update,dynamic,9620,RowNorm / CheckNumerics,22.5
+update,dynamic,9620,CorrectPosition (givens / concat / fma),49.5
+update,dynamic,9620,Heap allocs & memset,21.0
+update,dynamic,9620,Other,7.0

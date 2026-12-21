@@ -1,0 +1,5 @@
+step,matrices,ir_per_call
+predict,static,7397
+predict,dynamic,12606
+update,static,3702
+update,dynamic,9620
