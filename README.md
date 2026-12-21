@@ -38,6 +38,8 @@ sensor-fusion/
   tests/
   docs/project.md
   docs/ua/project.md   Ukrainian specification
+  docs/nmea-parser.md      NMEA parser: what it rejects, tests, coverage (criterion 6)
+  docs/ua/nmea-parser.md   NMEA parser, in Ukrainian
   docs/ekf-model.md         EKF model: equations, state, noise, interface, limits
   docs/ua/ekf-model.md      EKF model, in Ukrainian
   docs/ekf-scenario.md
