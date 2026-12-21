@@ -1,6 +1,6 @@
 # Batch scaling
 
-`apps/report/batch_scaling.cpp` measures success criterion 5 of [the project](project.md): a batched run reaches at least 70% of the hardware ceiling at every measured worker count. The batch API is `RunEkfBatch` in [ekf_batch.h](../include/sensor_fusion/ekf/ekf_batch.h). The comparison with Eigen, the second half of the criterion, is not implemented yet.
+`apps/report/batch_scaling.cpp` measures success criterion 5 of [the project](project.md): a batched run reaches at least 70% of the hardware ceiling at every measured worker count. The batch API is `RunEkfBatch` in [ekf_batch.h](../include/sensor_fusion/ekf/ekf_batch.h). The comparison with Eigen, the second half of the criterion, is in [eigen-comparison.md](eigen-comparison.md).
 
 The speedup at `N` workers is `T1 / TN`, where `T1` is the wall time with one worker and `TN` the wall time with `N`. Two shares of it are reported:
 
@@ -104,7 +104,7 @@ A later run of `batch_scaling` on the same machine, with the ceiling measured (l
 | 24 | 14.30x | 16.91x | 84.6% | 59.6% |
 | 32 | 16.92x | 20.38x | 83.0% | 52.9% |
 
-The lowest share is **83.0% at 32 workers**, above 70%: the criterion is met, apart from the comparison with Eigen. The missing 15–17% at 8 workers and above is not waiting, since CPUs busy stays close to the worker count. It is most likely the shared power budget and the lower all-core clock, which the ceiling leaves to the code:
+The lowest share is **83.0% at 32 workers**, above 70%: the scaling half of the criterion is met. The comparison with Eigen is in [eigen-comparison.md](eigen-comparison.md). The missing 15–17% at 8 workers and above is not waiting, since CPUs busy stays close to the worker count. It is most likely the shared power budget and the lower all-core clock, which the ceiling leaves to the code:
 
 - One pinned performance core is 3% slower than the unrestricted baseline, which the scheduler can put on the fastest of them (5.6 GHz against 5.4 GHz for the others). The rate is capped at 1, so that 3% also counts against the code.
 - The SMT sibling adds 0.43 on one core alone, against about 0.30 when all 8 performance cores are busy (the `taskset` runs above). The ceiling takes the higher value.

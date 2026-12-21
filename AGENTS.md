@@ -4,7 +4,7 @@ Guidance for coding agents working in this repository. The product specification
 
 ## What this is
 
-Sensor Fusion Core is a header-only C++20 library that fuses GNSS and IMU with an extended Kalman filter, plus a comparison of static matrices, dynamic matrices, SIMD, and batched parallelism. Eigen and filterpy are external references for correctness and speed. They are not dependencies of this build.
+Sensor Fusion Core is a header-only C++20 library that fuses GNSS and IMU with an extended Kalman filter, plus a comparison of static matrices, dynamic matrices, SIMD, and batched parallelism. Eigen and filterpy are external references for correctness and speed. They are not dependencies of the library. CMake looks for Eigen only for `eigen_bench` and `eigen_ekf_tests`, and skips both without it.
 
 ## Decisions
 
